@@ -5,7 +5,7 @@ runs:
   using: "composite"
   steps:
     - name: Setup Node
-      uses: actions/setup-node@v4
+      uses: actions/setup-node@v7
       with:
         node-version: 24
         cache: "pnpm"
@@ -18,7 +18,7 @@ runs:
         corepack enable || true
 
         # Use an explicit pnpm version for stability
-        corepack prepare pnpm@9.15.4 --activate
+        corepack prepare pnpm --activate
 
         # Ensure pnpm is callable (fix PATH to wherever corepack put it)
         if ! command -v pnpm >/dev/null 2>&1; then
