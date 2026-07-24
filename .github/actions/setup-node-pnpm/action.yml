@@ -1,11 +1,33 @@
 name: "Setup Node + pnpm"
 description: "Consistent Node 24 + pnpm setup for all workflows"
 
+# Source - https://stackoverflow.com/a/74885077
+# Posted by VonC, modified by community. See post 'Timeline' for change history
+# Retrieved 2026-07-24, License - CC BY-SA 4.0
+
+on:
+    push:
+    pull_request:
+
+jobs:
+    install:
+    runs-on: ubuntu-latest
+
+    steps:
+        - uses: actions/checkout@v4
+        
+        - name: Setup pnpm
+        uses: pnpm/action-setup@v4 # docs https://pnpm.io/continuous-integration#github-actions
+        with:
+            version:   # Optional: specify a pnpm version
+
+        # Further steps for your build/test process
+
 runs:
   using: "composite"
   steps:
     - name: Setup Node
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@v4
       with:
         node-version: 24
         cache: "pnpm"
