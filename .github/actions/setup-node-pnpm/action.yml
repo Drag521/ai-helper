@@ -17,8 +17,8 @@ jobs:
         - uses: actions/checkout@v4
         
         - name: Setup pnpm
-        uses: pnpm/action-setup@v4 # docs https://pnpm.io/continuous-integration#github-actions
-        with:
+          uses: pnpm/action-setup@v4 # docs https://pnpm.io/continuous-integration#github-actions
+          with:
             version:   # Optional: specify a pnpm version
 
         # Further steps for your build/test process
