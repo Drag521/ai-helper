@@ -1,8 +1,5 @@
 import type { Metadata } from 'next'
 import { JetBrains_Mono } from 'next/font/google'
-import { Analytics } from '@vercel/analytics/next'
-import { AgentationGuard } from '@/components/AgentationGuard'
-import { HappySeedsWatermark } from '@/components/HappySeedsWatermark'
 import NavSidebar from '@/components/NavSidebar'
 import './globals.css'
 
@@ -35,9 +32,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             {children}
           </main>
         </div>
-        <HappySeedsWatermark />
-        <AgentationGuard />
-        {process.env.NODE_ENV === 'production' && <Analytics />}
       </body>
     </html>
   )

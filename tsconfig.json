@@ -19,10 +19,7 @@
       }
     ],
     "paths": {
-      "@/*": [ "./*" ],
-      "@bty/constant": [ "./package/constant" ],
-      "@apis/oss": [ "./package/apis/oss" ],
-      "@bty/uploader": [ "./package/uploader/src" ]
+      "@/*": [ "./*" ]
     }
   },
   "include": [

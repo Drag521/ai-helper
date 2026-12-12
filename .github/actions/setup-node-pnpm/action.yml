@@ -1,62 +1,19 @@
 name: "Setup Node + pnpm"
-description: "Consistent Node 24 + pnpm setup for all workflows"
-
-# Source - https://stackoverflow.com/a/74885077
-# Posted by VonC, modified by community. See post 'Timeline' for change history
-# Retrieved 2026-07-24, License - CC BY-SA 4.0
-
-on:
-    push:
-    pull_request:
-
-jobs:
-    install:
-    runs-on: ubuntu-latest
-
-    steps:
-        - uses: install pnpm
-        - uses: actions/checkout@v4
-        
-        - name: Setup pnpm
-          uses: pnpm/action-setup@v4 # docs https://pnpm.io/continuous-integration#github-actions
-          with:
-            version:   # Optional: specify a pnpm version
-
-        # Further steps for your build/test process
-
+description: "Consistent Node 24 + pnpm setup for all workflows. Installs dependencies from the frozen lockfile."
 runs:
   using: "composite"
   steps:
+    - name: Setup pnpm
+      uses: pnpm/action-setup@v4
+      with:
+        version: 10.33.4
+
     - name: Setup Node
       uses: actions/setup-node@v4
       with:
-        node-version: 24
+        node-version: "24"
         cache: "pnpm"
 
-    - name: Enable pnpm (corepack) and verify
+    - name: Install dependencies
+      run: pnpm install --frozen-lockfile
       shell: bash
-      run: |
-        set -euxo pipefail
-        corepack --version || true
-        corepack enable || true
-
-        # Use an explicit pnpm version for stability
-        corepack prepare pnpm --activate
-
-        # Ensure pnpm is callable (fix PATH to wherever corepack put it)
-        if ! command -v pnpm >/dev/null 2>&1; then
-          echo "pnpm not found in current PATH, attempting to locate it..."
-          PNPM_BIN="$(find "$(dirname "$(command -v node)")" -maxdepth 4 -type f -name pnpm -print 2>/dev/null | head -n 1 || true)"
-          if [ -n "$PNPM_BIN" ]; then
-            export PATH="$(dirname "$PNPM_BIN"):$PATH"
-          fi
-        fi
-
-        command -v pnpm
-        pnpm --version
-
-    - name: Install dependencies (frozen lockfile)
-      shell: bash
-      run: |
-        set -euxo pipefail
-        pnpm install --frozen-lockfile

@@ -1,12 +1,93 @@
-# ai-helper
+# AI Helper
 
-**AI-Powered Personal Automation Tool & Self-Improving Next.js Template**
+**Personal on-device automation, terminal-style.** A local-first Next.js app
+for running shell automation projects on your own machine — boot checks,
+daily maintenance, a watchdog, and ADB/Shizuku device tasks on
+ChromeOS/Linux. No database, no account, no cloud required.
 
-A modern full-stack foundation with autonomous AI capabilities.
+## Quick start
 
-## Quick Start
+Requires **Node.js ≥ 24** and **pnpm 10** (`corepack enable` ships with Node).
 
 ```bash
 pnpm install
-cp .env.example .env
-pnpm dev
+cp .env.example .env.local   # optional — everything works without keys
+pnpm dev                      # http://localhost:13000
+```
+
+One-time runtime setup (creates `~/ai-helper/` with scripts, logs, config):
+
+```bash
+bash public/scripts/setup.sh
+```
+
+Chromebook one-liner (installs Node 24 + pnpm, clones, builds, sets up cron):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Drag521/ai-helper/main/INSTALL.sh | bash
+```
+
+See [SETUP_GUIDE.md](SETUP_GUIDE.md) for the full Chromebook walkthrough.
+
+## The app
+
+| Page | What it is |
+|---|---|
+| `/` | Project dashboard — Boot Setup, Daily Maintenance, Watchdog Lite, Shizuku/ADB Runner |
+| `/project/[id]` | Runs a project's plan: typewriter plan reveal → prechecks → allowlisted steps with retries |
+| `/terminal` | Live terminal — runs real commands on this machine via `/api/terminal` |
+| `/logs` | Run history + chronic-failure alerts (stored in your browser) |
+| `/config` | Destructive mode (A/B), timeouts, adaptive timeouts, diagnostics + self-repair |
+
+| API | Purpose |
+|---|---|
+| `POST /api/run-step` | Runs one allowlisted shell step (safety-checked) |
+| `POST /api/terminal` | Runs arbitrary commands you type (personal use) |
+| `GET/POST /api/config` | Reads/writes `~/ai-helper/config.json` |
+| `GET/POST/DELETE /api/logs` | Server-side run log at `~/ai-helper/logs/` |
+| `GET /api/scripts`, `/api/diagnostics`, `/api/health` | Script listing, `~/ai-helper/` health + repair, health check |
+| `POST /api/agent` | Optional Groq chat endpoint (needs `GROQ_API_KEY`) |
+
+### Safety modes
+
+- **Mode B (safe, default)** — destructive commands (`rm -rf /`, `apt-get remove`, …) are blocked by `/api/run-step`.
+- **Mode A (live)** — destructive commands are allowed. Flip it on the Config page only when you mean it.
+
+Steps are also restricted to an allowlist of command prefixes in
+`app/api/run-step/route.ts`.
+
+## Commands
+
+```bash
+pnpm dev          # dev server on :13000
+pnpm build        # production build (type errors fail the build)
+pnpm start        # production server on :13000
+pnpm lint         # ESLint
+pnpm typecheck    # tsc --noEmit
+pnpm test         # Playwright E2E (starts its own server)
+```
+
+## Docker
+
+```bash
+docker build -t ai-helper .
+docker run -p 13000:13000 ai-helper
+```
+
+## Project structure
+
+```
+app/            pages + API routes (inline styles, terminal theme in globals.css)
+components/     NavSidebar, StepResultLine, ToolPlanViewer
+lib/
+  projects.ts   the 4 automation projects + their tool plans
+  runner.ts     client-side plan executor (retries/abort)
+  store.ts      zustand store persisted to localStorage
+  shell.ts      resolves an existing shell for server exec (/bin/bash, /system/bin/sh, /bin/sh)
+public/scripts/ automation scripts installed to ~/ai-helper/scripts/ by setup.sh
+systemd/        optional user service for auto-start at boot
+tests/          Playwright smoke tests
+```
+
+Server-side state lives in `~/ai-helper/` (config, logs, scripts) — the app
+creates it on first use. Nothing is stored in a database.

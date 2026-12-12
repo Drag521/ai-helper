@@ -9,7 +9,6 @@ export interface RunStepResponse {
   stderr: string
   exit_code: number
   duration_ms: number
-  sandbox_mode?: boolean
 }
 
 export interface RunnerCallbacks {
@@ -94,7 +93,7 @@ export async function executePlan(
       step_id: step.step_id,
       status: result.status,
       summary: result.status === 'success'
-        ? `✓ ${step.expected_result}${result.sandbox_mode ? ' [SANDBOX]' : ''}`
+        ? `✓ ${step.expected_result}`
         : `✗ ${step.tool_name} failed — ${(result.stderr || result.stdout || 'exit ' + result.exit_code).slice(0, 120)}`,
       stdout: result.stdout,
       stderr: result.stderr,

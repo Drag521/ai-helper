@@ -74,14 +74,6 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
           } else if (result.status === 'success') {
             clearChronicFailure(project.id, result.step_id)
           }
-          // Persist to server log
-          if (currentRun) {
-            fetch('/api/logs', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ ...currentRun, steps: [...(currentRun.steps ?? []), result] }),
-            }).catch(() => {})
-          }
         },
         onPlanComplete: (status) => {
           finishRun(runId, status)

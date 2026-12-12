@@ -4,7 +4,9 @@
 import { exec } from 'child_process'
 import { promisify } from 'util'
 import { NextRequest, NextResponse } from 'next/server'
+import { homedir } from 'os'
 import { readConfig } from '../config/store'
+import { resolveShell } from '@/lib/shell'
 
 const execAsync = promisify(exec)
 
@@ -112,13 +114,12 @@ export async function POST(req: NextRequest) {
   }
 
   const start = Date.now()
-  const sandboxMode = process.env.NODE_ENV !== 'production' && !process.env.AI_HELPER_LIVE
 
   try {
     const { stdout, stderr } = await execAsync(command, {
       timeout: timeout_seconds * 1000,
-      shell: '/bin/bash',
-      env: { ...process.env, HOME: process.env.HOME ?? '/root' },
+      shell: resolveShell(),
+      env: { ...process.env, HOME: homedir() },
     })
 
     return NextResponse.json({
@@ -127,7 +128,6 @@ export async function POST(req: NextRequest) {
       stderr: stderr.trim(),
       exit_code: 0,
       duration_ms: Date.now() - start,
-      sandbox_mode: sandboxMode,
       step_id,
     })
   } catch (err: unknown) {
@@ -141,7 +141,6 @@ export async function POST(req: NextRequest) {
         : (e.stderr ?? String(err)).trim(),
       exit_code: e.code ?? 1,
       duration_ms: Date.now() - start,
-      sandbox_mode: sandboxMode,
       step_id,
     })
   }

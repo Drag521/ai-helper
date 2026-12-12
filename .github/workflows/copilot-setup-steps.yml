@@ -19,14 +19,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
 
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "24"
           cache: "pnpm"
-
-      - name: Install pnpm
-        run: corepack enable && corepack prepare pnpm@latest --activate
 
       - name: Install project dependencies
         run: pnpm install --frozen-lockfile
@@ -62,7 +64,7 @@ jobs:
         run: npx playwright --version
 
       - name: TypeScript Check
-        run: pnpm tsc --noEmit
+        run: pnpm typecheck
 
       - name: Lint Check
         run: pnpm lint

@@ -5,7 +5,7 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/workspace/project
+WorkingDirectory=%h/ai-helper-app
 ExecStart=/usr/bin/env pnpm start
 Restart=on-failure
 RestartSec=5s
@@ -13,10 +13,9 @@ StandardOutput=journal
 StandardError=journal
 # Environment
 Environment=NODE_ENV=production
-Environment=AI_HELPER_LIVE=1
 # Resource limits (reasonable for a personal tool)
 CPUQuota=40%
-MemoryLimit=512M
+MemoryLimit=1G
 
 [Install]
 WantedBy=default.target

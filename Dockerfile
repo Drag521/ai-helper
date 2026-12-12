@@ -1,31 +1,22 @@
-FROM node:24-slim AS builder
-
-WORKDIR /app
-ENV CI=true
-
+FROM node:24-slim AS base
 RUN corepack enable && corepack prepare pnpm@10.33.4 --activate
+WORKDIR /app
 
+FROM base AS deps
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+
+FROM base AS builder
+COPY --from=deps /app/node_modules ./node_modules
 COPY . .
+RUN pnpm build
 
-RUN pnpm install --frozen-lockfile && pnpm run build && (test -d public || mkdir public)
-
-FROM node:24-slim AS runner
-
-WORKDIR /app
-
+FROM base AS runner
 ENV NODE_ENV=production
-ENV CI=true
-
-RUN corepack enable && corepack prepare pnpm@10.33.4 --activate
-
-COPY --from=builder /app/package.json ./
-COPY --from=builder /app/pnpm-lock.yaml ./
-COPY --from=builder /app/.next ./.next
-COPY --from=builder /app/.env ./.env
-COPY --from=builder /app/public* ./public
-
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile --prod
+COPY --from=builder /app/.next ./.next
+COPY --from=builder /app/public ./public
 
 EXPOSE 13000
-
 CMD ["pnpm", "start"]

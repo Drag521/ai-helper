@@ -14,4 +14,5 @@ jobs:
       - uses: ./.github/actions/setup-node-pnpm
       - run: pnpm build
         env: { NODE_ENV: production }
-      - run: echo "TODO: Add deployment logic (Docker push, rsync, Vercel, etc.)"
+      - run: |
+          echo "TODO: Add deployment logic (Docker push, rsync, Vercel, etc.)"

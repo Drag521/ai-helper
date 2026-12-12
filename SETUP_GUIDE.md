@@ -22,7 +22,7 @@
 Open your Linux **Terminal** and paste this entire block, then press Enter:
 
 ```bash
-cd ~ && curl -fsSL https://YOUR_HOSTED_URL/INSTALL.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Drag521/ai-helper/main/INSTALL.sh | bash
 ```
 
 **OR** if you downloaded/transferred the project folder to your Chromebook:
@@ -33,7 +33,7 @@ bash INSTALL.sh
 ```
 
 The installer will:
-- Install Node.js 20 (via nvm)
+- Install Node.js 24 (via nvm)
 - Install pnpm
 - Install ADB
 - Create `~/ai-helper/` (runtime: scripts, logs, config)
@@ -109,9 +109,9 @@ sudo apt-get install -y curl git wget adb
 curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.39.7/install.sh | bash
 source ~/.bashrc
 
-nvm install 20
-nvm use 20
-nvm alias default 20
+nvm install 24
+nvm use 24
+nvm alias default 24
 node --version   # should say v20.x.x
 ```
 
@@ -162,7 +162,7 @@ pnpm build && pnpm start
 | Problem | Fix |
 |---------|-----|
 | `pnpm: command not found` | Run `source ~/.bashrc` or open a new terminal |
-| `node: command not found` | Run `source ~/.bashrc` then `nvm use 20` |
+| `node: command not found` | Run `source ~/.bashrc` then `nvm use 24` |
 | `adb: command not found` | Run `sudo apt-get install -y adb` |
 | Port 13000 already in use | Kill it: `kill $(lsof -t -i:13000)` then restart |
 | App won't load after reboot | Run `cd ~/ai-helper-app && pnpm start` or enable systemd service |
