@@ -36,6 +36,7 @@ See [SETUP_GUIDE.md](SETUP_GUIDE.md) for the full Chromebook walkthrough.
 | `/` | Project dashboard — Boot Setup, Daily Maintenance, Watchdog Lite, Shizuku/ADB Runner |
 | `/project/[id]` | Runs a project's plan: typewriter plan reveal → prechecks → allowlisted steps with retries |
 | `/terminal` | Live terminal — runs real commands on this machine via `/api/terminal` |
+| `/nodes` | Chameleon hub — registered devices, their capabilities, task queue + results |
 | `/logs` | Run history + chronic-failure alerts (stored in your browser) |
 | `/config` | Destructive mode (A/B), timeouts, adaptive timeouts, diagnostics + self-repair |
 
@@ -55,6 +56,22 @@ See [SETUP_GUIDE.md](SETUP_GUIDE.md) for the full Chromebook walkthrough.
 
 Steps are also restricted to an allowlist of command prefixes in
 `app/api/run-step/route.ts`.
+
+## Chameleon mode — hub + roaming nodes
+
+The same app can act as a **hub**: other devices run a tiny zero-dependency
+agent that registers, advertises what it can do (OS, shell, available
+commands), and executes tasks you queue from the **Nodes** page — on
+whatever machine is capable. Full design: [ARCHITECTURE.md](ARCHITECTURE.md).
+
+```bash
+# On the hub machine (this app):
+pnpm build && pnpm start        # http://localhost:13000
+
+# On any device with Node.js >= 18 (Chromebook, Pi, server, Windows/WSL):
+node agent/ai-helper-agent.mjs --capabilities   # see what it would advertise
+node agent/ai-helper-agent.mjs --hub http://HUB:13000 --name my-device
+```
 
 ## Commands
 
