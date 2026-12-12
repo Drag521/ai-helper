@@ -92,5 +92,40 @@ def main():
     print(f"wrote {out} ({W}x{H})")
 
 
+def make_thumbnail():
+    """Square (1000x1000) thumbnail — Gumroad rejects landscape images here."""
+    S = 1000
+    img = Image.new("RGB", (S, S), BG_TOP)
+    px = img.load()
+    for y in range(S):
+        t = y / S
+        r = int(BG_TOP[0] + (BG_BOT[0] - BG_TOP[0]) * t)
+        g = int(BG_TOP[1] + (BG_BOT[1] - BG_TOP[1]) * t)
+        b = int(BG_TOP[2] + (BG_BOT[2] - BG_TOP[2]) * t)
+        for x in range(S):
+            px[x, y] = (r, g, b)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([24, 24, S - 25, S - 25], outline=GREEN_DIM, width=3)
+
+    def centered(y, text, font, fill):
+        x = (S - draw.textlength(text, font=font)) // 2
+        draw.text((x, y), text, font=font, fill=fill)
+
+    centered(104, "AI HELPER // PHONE SERVER KIT", find_font(bold=False, size=30), GREEN_DIM)
+    centered(196, "[<>]", find_font(bold=True, size=150), GREEN)
+    centered(398, "POCKET", find_font(bold=True, size=104), GREEN)
+    centered(522, "SERVER KIT", find_font(bold=True, size=104), GREEN)
+    centered(674, "Turn an old Android phone", find_font(bold=False, size=38), WHITE)
+    centered(724, "into a 24/7 automation hub.", find_font(bold=False, size=38), WHITE)
+    draw.line([140, 822, S - 140, 822], fill=GREEN_DIM, width=2)
+    centered(846, "> echo hello from the hub", find_font(bold=False, size=34), GREEN_DIM)
+    centered(908, "no root - $0/month", find_font(bold=False, size=30), MUTED)
+
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "thumbnail.png")
+    img.save(out, format="PNG")
+    print(f"wrote {out} ({S}x{S})")
+
+
 if __name__ == "__main__":
     main()
+    make_thumbnail()

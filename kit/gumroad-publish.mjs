@@ -53,13 +53,14 @@ const DESCRIPTION_HTML = [
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 function parseArgs(argv) {
-  const args = { publish: false, dryRun: false, file: path.join(ROOT, 'dist', 'ai-helper-phone-kit.tar.gz'), coverUrl: 'https://raw.githubusercontent.com/Drag521/ai-helper/main/kit/cover.png', priceCents: PRICE_CENTS_DEFAULT }
+  const args = { publish: false, dryRun: false, file: path.join(ROOT, 'dist', 'ai-helper-phone-kit.tar.gz'), coverUrl: 'https://raw.githubusercontent.com/Drag521/ai-helper/main/kit/cover.png', thumbnailUrl: 'https://raw.githubusercontent.com/Drag521/ai-helper/main/kit/thumbnail.png', priceCents: PRICE_CENTS_DEFAULT }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--publish') args.publish = true
     else if (a === '--dry-run') args.dryRun = true
     else if (a === '--file') args.file = path.resolve(argv[++i])
     else if (a === '--cover-url') args.coverUrl = argv[++i]
+    else if (a === '--thumbnail-url') args.thumbnailUrl = argv[++i]
     else if (a === '--price-cents') args.priceCents = Number(argv[++i]) || args.priceCents
     else if (a === '--help' || a === '-h') args.help = true
   }
@@ -164,7 +165,7 @@ async function uploadFile(filePath) {
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   if (args.help) {
-    console.log('Usage: node kit/gumroad-publish.mjs [--publish] [--dry-run] [--file <tarball>] [--cover-url <url>] [--price-cents <n>]')
+    console.log('Usage: node kit/gumroad-publish.mjs [--publish] [--dry-run] [--file <tarball>] [--cover-url <url>] [--thumbnail-url <url>] [--price-cents <n>]')
     console.log('Token: env GUMROAD_ACCESS_TOKEN, or repo-root .gumroad-token file (gitignored). See kit/LISTING.md.')
     return
   }
@@ -176,6 +177,7 @@ async function main() {
   console.log(`  price:      $${(args.priceCents / 100).toFixed(2)} (fixed, not pay-what-you-want)`)
   console.log(`  file:       ${args.file}${fileStat ? ` (${fileStat.size} bytes)` : '  <-- MISSING: run bash kit/build-kit.sh first'}`)
   console.log(`  cover:      ${args.coverUrl}`)
+  console.log(`  thumbnail:  ${args.thumbnailUrl}`)
   console.log(`  mode:       ${args.dryRun ? 'dry-run (no writes)' : args.publish ? 'create/update + ENABLE (live)' : 'create/update draft only'}`)
 
   TOKEN = loadToken()
@@ -261,12 +263,16 @@ async function main() {
     console.log('  cover already present — skipping')
   }
 
-  console.log('[7/8] Adding thumbnail...')
-  try {
-    await api(`/products/${id}/thumbnail`, { method: 'POST', form: [['url', args.coverUrl]] })
-    console.log('  thumbnail set')
-  } catch (err) {
-    console.log(`  thumbnail skipped (${err.message})`)
+  console.log('[7/8] Adding thumbnail (must be square)...')
+  if (product.thumbnail || product.thumbnail_url) {
+    console.log('  thumbnail already present — skipping')
+  } else {
+    try {
+      await api(`/products/${id}/thumbnail`, { method: 'POST', form: [['url', args.thumbnailUrl]] })
+      console.log('  thumbnail set')
+    } catch (err) {
+      console.log(`  thumbnail skipped (${err.message})`)
+    }
   }
 
   if (args.publish) {
