@@ -97,6 +97,7 @@ flowchart LR
 |---|---|---|
 | Hub store | `lib/hub-store.ts` | JSON persistence at `~/ai-helper/hub.json`, in-process write lock, token hashing |
 | Hub APIs | `app/api/nodes/**`, `app/api/tasks/route.ts` | See contract below |
+| Micro-hub (standalone) | `hub/server.mjs` | Same contract + `hub.json` format, stdlib-only — runs anywhere Node does, incl. Android/Termux where Next can't. See [TERMUX.md](TERMUX.md) |
 | Roaming agent | `agent/ai-helper-agent.mjs` | Zero-dep ESM, Node ≥ 18. `node agent/ai-helper-agent.mjs --help` |
 | Nodes UI | `app/nodes/page.tsx` | Lists nodes/capabilities, creates tasks, shows results |
 | Local (single-machine) mode | everything else | Unchanged: `/api/run-step`, `/api/terminal`, projects, store |

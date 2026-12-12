@@ -73,6 +73,9 @@ node agent/ai-helper-agent.mjs --capabilities   # see what it would advertise
 node agent/ai-helper-agent.mjs --hub http://HUB:13000 --name my-device
 ```
 
+**Only have a phone?** The dependency-free micro-hub (`hub/server.mjs`, same
+API + data format) runs the hub in Termux on Android — see [TERMUX.md](TERMUX.md).
+
 ## Commands
 
 ```bash
