@@ -24,6 +24,7 @@ import { realpathSync } from 'fs'
 
 const PORT = Number(process.env.PORT || 13000)
 const HUB_FILE = process.env.AI_HELPER_HUB_FILE || path.join(homedir(), 'ai-helper', 'hub.json')
+const WATCH_FILE = process.env.AI_HELPER_WATCH_FILE || path.join(homedir(), 'ai-helper', 'watchtower.json')
 const ONLINE_WINDOW_MS = 60_000
 const MAX_OUTPUT_CHARS = 20_000
 const MAX_BODY_BYTES = 1024 * 1024
@@ -148,6 +149,327 @@ async function reportTaskResult(nodeId, result) {
   })
 }
 
+// ── Watchtower (mirrors lib/watch-store.ts + lib/watch-checker.ts) ──
+const WATCH_MAX_EVENTS = 20
+const WATCH_CHECK_TIMEOUT_MS = 15_000
+const WATCH_ALERT_TIMEOUT_MS = 10_000
+const WATCH_MAX_BODY_BYTES = 1_000_000
+const WATCH_TICK_MS = 15_000
+
+async function readWatches() {
+  try {
+    const parsed = JSON.parse(await readFile(WATCH_FILE, 'utf-8'))
+    return { watches: Array.isArray(parsed.watches) ? parsed.watches : [] }
+  } catch {
+    return { watches: [] }
+  }
+}
+
+async function writeWatches(data) {
+  await mkdir(path.dirname(WATCH_FILE), { recursive: true })
+  const tmp = `${WATCH_FILE}.tmp`
+  await writeFile(tmp, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
+  await rename(tmp, WATCH_FILE)
+}
+
+let watchChain = Promise.resolve()
+function mutateWatches(fn) {
+  const run = watchChain.then(async () => {
+    const data = await readWatches()
+    const result = fn(data)
+    await writeWatches(data)
+    return result
+  })
+  watchChain = run.then(() => undefined, () => undefined)
+  return run
+}
+
+function validHttpUrl(raw) {
+  if (typeof raw !== 'string') return null
+  try {
+    const url = new URL(raw.trim())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+function normalizeWatchInput(body, partial = false) {
+  const input = body && typeof body === 'object' ? body : {}
+  const value = {}
+  if (!partial || input.name !== undefined) {
+    if (typeof input.name !== 'string' || !input.name.trim()) return { value, error: 'name is required' }
+    if (input.name.trim().length > 120) return { value, error: 'name is too long (max 120 chars)' }
+    value.name = input.name.trim()
+  }
+  if (!partial || input.url !== undefined) {
+    const url = validHttpUrl(input.url)
+    if (!url) return { value, error: 'url must be a valid http(s) URL' }
+    if (url.length > 2048) return { value, error: 'url is too long (max 2048 chars)' }
+    value.url = url
+  }
+  if (!partial || input.kind !== undefined) {
+    const kind = input.kind ?? 'status'
+    if (kind !== 'status' && kind !== 'change') return { value, error: "kind must be 'status' or 'change'" }
+    value.kind = kind
+  }
+  if (!partial || input.interval_seconds !== undefined || input.intervalSeconds !== undefined) {
+    const raw = input.interval_seconds ?? input.intervalSeconds ?? 300
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return { value, error: 'interval_seconds must be a number' }
+    value.intervalSeconds = Math.min(86400, Math.max(60, Math.round(raw)))
+  }
+  if (!partial || input.alert_url !== undefined || input.alertUrl !== undefined) {
+    const raw = input.alert_url ?? input.alertUrl ?? ''
+    if (raw === '') {
+      value.alertUrl = ''
+    } else {
+      const url = validHttpUrl(raw)
+      if (!url) return { value, error: 'alert_url must be a valid http(s) URL (or empty)' }
+      if (url.length > 2048) return { value, error: 'alert_url is too long (max 2048 chars)' }
+      value.alertUrl = url
+    }
+  }
+  if (!partial || input.enabled !== undefined) {
+    value.enabled = typeof input.enabled === 'boolean' ? input.enabled : true
+  }
+  return { value }
+}
+
+async function listWatchRecords() {
+  const data = await readWatches()
+  return [...data.watches].reverse()
+}
+
+async function getWatchById(id) {
+  const data = await readWatches()
+  return data.watches.find((w) => w.id === id) ?? null
+}
+
+async function createWatchRecord(input) {
+  const now = new Date().toISOString()
+  const watch = {
+    id: `watch_${randomUUID()}`,
+    name: input.name,
+    url: input.url,
+    kind: input.kind,
+    intervalSeconds: input.intervalSeconds,
+    enabled: input.enabled,
+    alertUrl: input.alertUrl,
+    createdAt: now,
+    updatedAt: now,
+    nextCheckAt: now,
+    lastCheckedAt: null,
+    lastStatusCode: null,
+    lastHash: null,
+    lastState: 'unknown',
+    lastChangeAt: null,
+    lastError: null,
+    lastDurationMs: null,
+    consecutiveFailures: 0,
+    events: [],
+  }
+  await mutateWatches((data) => { data.watches.push(watch) })
+  return watch
+}
+
+async function updateWatchRecord(id, patch) {
+  return mutateWatches((data) => {
+    const watch = data.watches.find((w) => w.id === id)
+    if (!watch) return null
+    const now = new Date()
+    const wasEnabled = watch.enabled
+    if (patch.name !== undefined) watch.name = patch.name
+    if (patch.url !== undefined) watch.url = patch.url
+    if (patch.kind !== undefined) watch.kind = patch.kind
+    if (patch.alertUrl !== undefined) watch.alertUrl = patch.alertUrl
+    if (patch.intervalSeconds !== undefined) watch.intervalSeconds = patch.intervalSeconds
+    if (patch.enabled !== undefined) watch.enabled = patch.enabled
+    watch.updatedAt = now.toISOString()
+    if (watch.enabled && (!wasEnabled || patch.intervalSeconds !== undefined)) watch.nextCheckAt = now.toISOString()
+    return { ...watch, events: [...watch.events] }
+  })
+}
+
+async function deleteWatchRecord(id) {
+  return mutateWatches((data) => {
+    const before = data.watches.length
+    data.watches = data.watches.filter((w) => w.id !== id)
+    return data.watches.length !== before
+  })
+}
+
+async function recordWatchOutcome(id, outcome) {
+  return mutateWatches((data) => {
+    const watch = data.watches.find((w) => w.id === id)
+    if (!watch) return null
+    watch.lastCheckedAt = outcome.checkedAt
+    watch.lastStatusCode = outcome.statusCode
+    if (outcome.hash !== null) watch.lastHash = outcome.hash
+    watch.lastState = outcome.state
+    watch.lastError = outcome.error
+    watch.lastDurationMs = outcome.durationMs
+    watch.consecutiveFailures = outcome.healthy ? 0 : watch.consecutiveFailures + 1
+    watch.updatedAt = outcome.checkedAt
+    watch.nextCheckAt = new Date(Date.parse(outcome.checkedAt) + watch.intervalSeconds * 1000).toISOString()
+    if (outcome.eventType === 'changed') watch.lastChangeAt = outcome.checkedAt
+    if (outcome.eventType) {
+      watch.events.unshift({ at: outcome.checkedAt, type: outcome.eventType, message: outcome.message, statusCode: outcome.statusCode })
+    }
+    if (outcome.alertError) {
+      watch.events.unshift({ at: outcome.checkedAt, type: 'alert_failed', message: `Alert delivery failed: ${outcome.alertError}`, statusCode: outcome.statusCode })
+    }
+    watch.events = watch.events.slice(0, WATCH_MAX_EVENTS)
+    return { ...watch, events: [...watch.events] }
+  })
+}
+
+function truncateWatchText(text, max = 500) {
+  return text.length > max ? `${text.slice(0, max)}…` : text
+}
+
+function normalizeForHash(html) {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/gi, '&')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+async function fetchWatchRecord(watch) {
+  const started = Date.now()
+  const checkedAt = new Date(started).toISOString()
+  try {
+    const res = await fetch(watch.url, {
+      headers: { 'user-agent': 'AI-Helper-Watchtower/0.1' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(WATCH_CHECK_TIMEOUT_MS),
+    })
+    const buffer = Buffer.from(await res.arrayBuffer()).subarray(0, WATCH_MAX_BODY_BYTES)
+    const hash = watch.kind === 'change' ? createHash('sha256').update(normalizeForHash(buffer.toString('utf-8'))).digest('hex') : null
+    return { statusCode: res.status, hash, healthy: res.status >= 200 && res.status < 400, error: null, durationMs: Date.now() - started, checkedAt }
+  } catch (err) {
+    return { statusCode: null, hash: null, healthy: false, error: truncateWatchText(err instanceof Error ? err.message : String(err)), durationMs: Date.now() - started, checkedAt }
+  }
+}
+
+async function sendWatchAlert(watch, event, message, outcome) {
+  if (!watch.alertUrl) return null
+  const payload = {
+    source: 'ai-helper-watchtower',
+    event,
+    message,
+    content: `[Watchtower] ${message}`,
+    watch: { id: watch.id, name: watch.name, url: watch.url, kind: watch.kind },
+    statusCode: outcome.statusCode,
+    checkedAt: outcome.checkedAt,
+    durationMs: outcome.durationMs,
+  }
+  try {
+    const res = await fetch(watch.alertUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(WATCH_ALERT_TIMEOUT_MS),
+    })
+    if (!res.ok) return truncateWatchText(`Webhook returned HTTP ${res.status}`, 200)
+    return null
+  } catch (err) {
+    return truncateWatchText(err instanceof Error ? err.message : String(err), 200)
+  }
+}
+
+const watchInFlight = new Set()
+async function runWatchCheck(id) {
+  const watch = await getWatchById(id)
+  if (!watch) return null
+  if (watchInFlight.has(id)) return watch
+  watchInFlight.add(id)
+  try {
+    const outcome = await fetchWatchRecord(watch)
+    const baseline = watch.lastCheckedAt === null
+    let eventType = null
+    let message = ''
+    if (outcome.error) {
+      if (watch.lastState === 'down') {
+        eventType = 'check_failed'
+        message = `${watch.name} still unreachable: ${outcome.error}`
+      } else {
+        eventType = 'down'
+        message = `${watch.name} is down: ${outcome.error}`
+      }
+    } else if (!outcome.healthy) {
+      if (watch.lastState !== 'down') {
+        eventType = 'down'
+        message = `${watch.name} is down (HTTP ${outcome.statusCode})`
+      }
+    } else if (watch.lastState === 'down') {
+      eventType = 'recovered'
+      message = `${watch.name} recovered (HTTP ${outcome.statusCode})`
+    } else if (baseline) {
+      eventType = 'baselined'
+      message = `Baseline recorded for ${watch.name} (HTTP ${outcome.statusCode})`
+    } else if (watch.kind === 'change' && watch.lastHash && outcome.hash && outcome.hash !== watch.lastHash) {
+      eventType = 'changed'
+      message = `${watch.name} content changed (HTTP ${outcome.statusCode})`
+    }
+    const shouldAlert = eventType !== null && eventType !== 'baselined' && eventType !== 'check_failed'
+    const alertError = shouldAlert ? await sendWatchAlert(watch, eventType, message, outcome) : null
+    return await recordWatchOutcome(id, {
+      checkedAt: outcome.checkedAt,
+      statusCode: outcome.statusCode,
+      hash: outcome.hash,
+      healthy: outcome.healthy,
+      error: outcome.error,
+      durationMs: outcome.durationMs,
+      state: outcome.healthy ? 'up' : 'down',
+      eventType,
+      message,
+      alertError,
+    })
+  } finally {
+    watchInFlight.delete(id)
+  }
+}
+
+let watchTimer = null
+let watchSchedulerRunning = false
+async function runDueWatchChecks() {
+  if (watchSchedulerRunning) return
+  watchSchedulerRunning = true
+  try {
+    const data = await readWatches()
+    const now = Date.now()
+    for (const watch of data.watches) {
+      if (watch.enabled && Date.parse(watch.nextCheckAt) <= now) {
+        try { await runWatchCheck(watch.id) } catch (err) { console.error('[watchtower] scheduled check failed', watch.id, err) }
+      }
+    }
+  } finally {
+    watchSchedulerRunning = false
+  }
+}
+
+function startWatchScheduler() {
+  if (watchTimer) return
+  watchTimer = setInterval(() => {
+    runDueWatchChecks().catch((err) => console.error('[watchtower] scheduler tick failed', err))
+  }, WATCH_TICK_MS)
+  watchTimer.unref?.()
+  setTimeout(() => {
+    runDueWatchChecks().catch((err) => console.error('[watchtower] initial tick failed', err))
+  }, 500).unref?.()
+}
+
 // ── Auth (mirrors lib/hub-auth.ts) ────────────────────────────────
 function getBearerToken(req) {
   const auth = req.headers.authorization ?? ''
@@ -210,7 +532,7 @@ async function handle(req, res) {
     return sendJson(res, 200, {
       name: 'ai-helper micro-hub',
       message: 'Chameleon hub running. Docs: ARCHITECTURE.md / TERMUX.md',
-      endpoints: ['POST /api/nodes', 'GET /api/nodes', 'POST /api/nodes/heartbeat', 'GET /api/nodes/tasks', 'POST /api/nodes/tasks/result', 'GET /api/tasks', 'POST /api/tasks'],
+      endpoints: ['POST /api/nodes', 'GET /api/nodes', 'POST /api/nodes/heartbeat', 'GET /api/nodes/tasks', 'POST /api/nodes/tasks/result', 'GET /api/tasks', 'POST /api/tasks', 'GET /api/watchtower', 'POST /api/watchtower', 'GET /api/watchtower/:id', 'PATCH /api/watchtower/:id', 'DELETE /api/watchtower/:id', 'POST /api/watchtower/:id/check'],
     })
   }
   if (route === 'GET /health') return sendJson(res, 200, { success: true, message: 'ok', hub: 'micro' })
@@ -305,6 +627,64 @@ async function handle(req, res) {
     return sendJson(res, 201, { task })
   }
 
+  if (route === 'GET /api/watchtower') {
+    requireAdmin(req)
+    startWatchScheduler()
+    return sendJson(res, 200, { watches: await listWatchRecords() })
+  }
+
+  if (route === 'POST /api/watchtower') {
+    requireAdmin(req)
+    const body = await readBody(req)
+    const { value, error } = normalizeWatchInput(body)
+    if (error) throw httpError(400, error)
+    const watch = await createWatchRecord({
+      name: value.name,
+      url: value.url,
+      kind: value.kind ?? 'status',
+      intervalSeconds: value.intervalSeconds ?? 300,
+      enabled: value.enabled ?? true,
+      alertUrl: value.alertUrl ?? '',
+    })
+    startWatchScheduler()
+    runWatchCheck(watch.id).catch((err) => console.error('[watchtower] initial check failed', err))
+    return sendJson(res, 201, { watch })
+  }
+
+  const watchMatch = url.pathname.match(/^\/api\/watchtower\/([^/]+)(\/(check))?$/)
+  if (watchMatch) {
+    requireAdmin(req)
+    const watchId = decodeURIComponent(watchMatch[1])
+    const isCheckRoute = watchMatch[2] === '/check'
+    if (req.method === 'GET' && !isCheckRoute) {
+      startWatchScheduler()
+      const watch = await getWatchById(watchId)
+      if (!watch) throw httpError(404, 'Watch not found')
+      return sendJson(res, 200, { watch })
+    }
+    if (req.method === 'PATCH' && !isCheckRoute) {
+      const body = await readBody(req)
+      const { value, error } = normalizeWatchInput(body, true)
+      if (error) throw httpError(400, error)
+      if (Object.keys(value).length === 0) throw httpError(400, 'No updatable fields provided')
+      const watch = await updateWatchRecord(watchId, value)
+      if (!watch) throw httpError(404, 'Watch not found')
+      startWatchScheduler()
+      return sendJson(res, 200, { watch })
+    }
+    if (req.method === 'DELETE' && !isCheckRoute) {
+      const removed = await deleteWatchRecord(watchId)
+      if (!removed) throw httpError(404, 'Watch not found')
+      return sendJson(res, 200, { ok: true })
+    }
+    if (req.method === 'POST' && isCheckRoute) {
+      startWatchScheduler()
+      const watch = await runWatchCheck(watchId)
+      if (!watch) throw httpError(404, 'Watch not found')
+      return sendJson(res, 200, { watch })
+    }
+  }
+
   throw httpError(404, 'not found')
 }
 
@@ -324,6 +704,7 @@ try {
   isMain = !!process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
 } catch { isMain = false }
 if (isMain) {
+  startWatchScheduler()
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[micro-hub] AI Helper hub listening on 0.0.0.0:${PORT}`)
     console.log(`[micro-hub] data file: ${HUB_FILE}`)

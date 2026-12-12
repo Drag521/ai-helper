@@ -4,11 +4,12 @@ import { usePathname } from 'next/navigation'
 import { useStore } from '@/lib/store'
 
 const NAV = [
-  { href: '/',         label: 'PROJECTS',  key: '1', icon: '[>]' },
-  { href: '/terminal', label: 'TERMINAL',  key: '2', icon: '[#>]' },
-  { href: '/nodes',    label: 'NODES',     key: '3', icon: '[<>]' },
-  { href: '/logs',     label: 'LOGS',      key: '4', icon: '[#]' },
-  { href: '/config',   label: 'CONFIG',    key: '5', icon: '[*]' },
+  { href: '/',           label: 'PROJECTS',   key: '1', icon: '[>]' },
+  { href: '/terminal',   label: 'TERMINAL',   key: '2', icon: '[#>]' },
+  { href: '/nodes',      label: 'NODES',      key: '3', icon: '[<>]' },
+  { href: '/watchtower', label: 'WATCHTOWER', key: '4', icon: '[!]' },
+  { href: '/logs',       label: 'LOGS',       key: '5', icon: '[#]' },
+  { href: '/config',     label: 'CONFIG',     key: '6', icon: '[*]' },
 ]
 
 export default function NavSidebar() {

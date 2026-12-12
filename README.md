@@ -37,6 +37,7 @@ See [SETUP_GUIDE.md](SETUP_GUIDE.md) for the full Chromebook walkthrough.
 | `/project/[id]` | Runs a project's plan: typewriter plan reveal → prechecks → allowlisted steps with retries |
 | `/terminal` | Live terminal — runs real commands on this machine via `/api/terminal` |
 | `/nodes` | Chameleon hub — registered devices, their capabilities, task queue + results |
+| `/watchtower` | Website watches — up/down + content-change alerts to your webhook |
 | `/logs` | Run history + chronic-failure alerts (stored in your browser) |
 | `/config` | Destructive mode (A/B), timeouts, adaptive timeouts, diagnostics + self-repair |
 
@@ -48,6 +49,7 @@ See [SETUP_GUIDE.md](SETUP_GUIDE.md) for the full Chromebook walkthrough.
 | `GET/POST/DELETE /api/logs` | Server-side run log at `~/ai-helper/logs/` |
 | `GET /api/scripts`, `/api/diagnostics`, `/api/health` | Script listing, `~/ai-helper/` health + repair, health check |
 | `POST /api/agent` | Optional Groq chat endpoint (needs `GROQ_API_KEY`) |
+| `GET/POST /api/watchtower`, `/api/watchtower/:id`, `/:id/check` | Watchtower CRUD + manual check (admin; hub performs the HTTP checks) |
 
 ### Safety modes
 
@@ -72,6 +74,10 @@ pnpm build && pnpm start        # http://localhost:13000
 node agent/ai-helper-agent.mjs --capabilities   # see what it would advertise
 node agent/ai-helper-agent.mjs --hub http://HUB:13000 --name my-device
 ```
+
+**Watchtower:** add a watch on the Watchtower page (or `POST /api/watchtower`)
+— the hub checks it on your interval and posts to your webhook only when it
+goes down, recovers, or content changes. Works the same on the micro-hub.
 
 **Only have a phone?** The dependency-free micro-hub (`hub/server.mjs`, same
 API + data format) runs the hub in Termux on Android — see [TERMUX.md](TERMUX.md).

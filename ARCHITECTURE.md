@@ -1,7 +1,7 @@
 # AI Helper — Architecture (Chameleon Design)
 
 > **For humans:** read Part 1. **For AI assistants / developers:** Part 2 is
-> the full spec. Status: Phase 1–2 implemented (see roadmap at the end).
+> the full spec. Status: Phases 1–2 + Watchtower implemented (see roadmap).
 
 ---
 
@@ -100,6 +100,8 @@ flowchart LR
 | Micro-hub (standalone) | `hub/server.mjs` | Same contract + `hub.json` format, stdlib-only — runs anywhere Node does, incl. Android/Termux where Next can't. See [TERMUX.md](TERMUX.md) |
 | Roaming agent | `agent/ai-helper-agent.mjs` | Zero-dep ESM, Node ≥ 18. `node agent/ai-helper-agent.mjs --help` |
 | Nodes UI | `app/nodes/page.tsx` | Lists nodes/capabilities, creates tasks, shows results |
+| Watchtower store/checker | `lib/watch-store.ts`, `lib/watch-checker.ts` | Watches in `~/ai-helper/watchtower.json`; hub-side HTTP checks + scheduler (mirrored in `hub/server.mjs`) |
+| Watchtower UI | `app/watchtower/page.tsx` | Create/pause/delete watches, check now, see status + events |
 | Local (single-machine) mode | everything else | Unchanged: `/api/run-step`, `/api/terminal`, projects, store |
 
 ## Data model (`~/ai-helper/hub.json`)
@@ -144,6 +146,13 @@ interface TaskRecord {
 Stdout/stderr are truncated to 20,000 chars at rest. Node online/offline is
 **derived** (`lastSeenAt` within 60 s = online) — never stored.
 
+### Watchtower (`~/ai-helper/watchtower.json`)
+
+A watch is `{id, name, url, kind: 'status'|'change', intervalSeconds,
+enabled, alertUrl, nextCheckAt, lastCheckedAt, lastStatusCode, lastHash,
+lastState: 'unknown'|'up'|'down', lastChangeAt, lastError, lastDurationMs,
+consecutiveFailures, events[]}` (events capped at 20, newest first).
+
 ## API contract
 
 Auth: nodes send `Authorization: Bearer <nodeToken>`.
@@ -160,12 +169,28 @@ allow requests (local/trusted mode) — set it before exposing the hub.
 | `POST /api/nodes/tasks/result` | node | Body `{id, status, exit_code, stdout, stderr, duration_ms}`; only the assigned node |
 | `GET /api/tasks` | admin | List tasks (newest first, capped) |
 | `POST /api/tasks` | admin | Body `{command, timeout_seconds?, requires?, node_id?, step_id?, project_id?}` → created task |
+| `GET/POST /api/watchtower` | admin | List / create watches (`{name, url, kind?, interval_seconds?, alert_url?, enabled?}`) |
+| `GET/PATCH/DELETE /api/watchtower/:id` | admin | Read / update / delete one watch |
+| `POST /api/watchtower/:id/check` | admin | Run one check now → updated watch |
 
 Task assignment rule (poll): oldest `queued` task where
 `node_id === null || node_id === me`, **and** every entry of `requires`
 is present in the node's advertised `commands` (tasks with no `requires`
 match any node, including unknown-capability ones). Directed tasks
 (`node_id` set) still respect `requires` unless empty.
+
+Watchtower semantics: the **hub itself** fetches each enabled watch on its
+interval (15 s scheduler tick; long-lived Node server or micro-hub —
+serverless timers do not persist). A check is healthy on HTTP 200–399.
+For `kind:'change'` the hub hashes normalized text (scripts/styles/tags
+stripped, whitespace collapsed, lowercased; first 1 MB). Alerts fire only
+on **transitions** — `down`, `recovered`, `changed` — never per-tick spam;
+the first check records a `baselined` event silently. Alert delivery is a
+JSON POST to the watch's `alert_url` (`{source, event, message, content,
+watch:{id,name,url,kind}, statusCode, checkedAt, durationMs}` — the
+`content` field makes plain Discord webhooks work as-is). Admin-only:
+the hub fetches admin-supplied URLs, so never hand admin access to
+untrusted users.
 
 ## Agent spec (`agent/ai-helper-agent.mjs`)
 
@@ -199,7 +224,9 @@ match any node, including unknown-capability ones). Directed tasks
 - [x] **Phase 1** — Hub identity: node registration, hashed tokens,
   heartbeats, capability advertisement. *(this change)*
 - [x] **Phase 2** — Task queue: admin creates tasks, capable nodes claim +
-  execute + report; Nodes UI. *(this change)*
+  execute + report; Nodes UI.
+- [x] **Phase 2.5** — Watchtower: hub-side scheduled status/content checks
+  with transition-only webhook alerts; Next + micro-hub; Watchtower UI.
 - [ ] **Phase 3** — Intents: replace raw command strings with capability-
   tagged operations (`check_disk`, `adb_devices`, …) mapped per-platform in
   the agent (`lib/projects.ts` plans become intent lists). Node picks the
