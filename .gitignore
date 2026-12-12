@@ -65,3 +65,4 @@ next-env.d.ts
 
 # secrets — never commit
 .project
+.gumroad-token
