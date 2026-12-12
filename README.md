@@ -75,6 +75,8 @@ node agent/ai-helper-agent.mjs --hub http://HUB:13000 --name my-device
 
 **Only have a phone?** The dependency-free micro-hub (`hub/server.mjs`, same
 API + data format) runs the hub in Termux on Android — see [TERMUX.md](TERMUX.md).
+The packaged buyer edition (hub + agent + docs + examples) is assembled by
+`kit/build-kit.sh` into `dist/ai-helper-phone-kit.tar.gz` — see [kit/LISTING.md](kit/LISTING.md).
 
 ## Commands
 

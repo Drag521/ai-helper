@@ -19,7 +19,8 @@ import { readFile, writeFile, mkdir, rename } from 'fs/promises'
 import { homedir } from 'os'
 import path from 'path'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto'
-import { pathToFileURL } from 'url'
+import { fileURLToPath } from 'url'
+import { realpathSync } from 'fs'
 
 const PORT = Number(process.env.PORT || 13000)
 const HUB_FILE = process.env.AI_HELPER_HUB_FILE || path.join(homedir(), 'ai-helper', 'hub.json')
@@ -316,7 +317,12 @@ const server = http.createServer((req, res) => {
   })
 })
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+let isMain = false
+try {
+  // Compare realpaths: on Android /data/user/0/... aliases /data/data/...,
+  // so a raw import.meta.url vs argv[1] string match can miss.
+  isMain = !!process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+} catch { isMain = false }
 if (isMain) {
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[micro-hub] AI Helper hub listening on 0.0.0.0:${PORT}`)

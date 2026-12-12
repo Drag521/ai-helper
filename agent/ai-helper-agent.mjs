@@ -18,15 +18,16 @@
 //      AI_HELPER_SHELL (force a specific shell path).
 //
 // See ARCHITECTURE.md for the full design.
-import { existsSync, readFileSync, writeFileSync, chmodSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync } from 'fs'
 import { homedir, hostname, release } from 'os'
 import path from 'path'
 import { spawn, spawnSync } from 'child_process'
-import { pathToFileURL } from 'url'
+import { fileURLToPath } from 'url'
 
 export const DETECTED_COMMANDS = [
   'bash', 'sh', 'adb', 'systemctl', 'journalctl', 'apt-get', 'apt',
   'brew', 'docker', 'git', 'node', 'pnpm', 'npm', 'curl', 'wget', 'python3',
+  'termux-battery-info', 'termux-tts-speak', 'termux-location',
 ]
 
 // Same philosophy as the hub's /api/run-step allowlist. The node enforces
@@ -48,6 +49,8 @@ const ALLOWLIST_PREFIXES = [
   'pgrep', 'kill',
   'find ~/ai-helper/',
   'git', 'docker', 'python3',
+  'pkg install', 'pkg update',
+  'termux-battery-info', 'termux-tts-speak', 'termux-location',
 ]
 
 const DESTRUCTIVE_PREFIXES = [
@@ -339,7 +342,12 @@ async function main() {
   log('stopped.')
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+let isMain = false
+try {
+  // Compare realpaths: on Android /data/user/0/... aliases /data/data/...,
+  // so a raw import.meta.url vs argv[1] string match can miss.
+  isMain = !!process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
+} catch { isMain = false }
 if (isMain) {
   main().catch((err) => {
     console.error(`[ai-helper-agent] fatal: ${err?.stack ?? err}`)

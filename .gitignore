@@ -34,6 +34,9 @@ yarn-error.log*
 .env*
 !.env.example
 
+# build output (kit tarballs are GitHub Release assets, not repo files)
+/dist/
+
 # runtime data / generated logs
 /logs/
 AGENT_EVOLUTION_LOG*.md
