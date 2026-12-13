@@ -153,7 +153,7 @@ async function writeHub(data) {
   await mkdir(path.dirname(HUB_FILE), { recursive: true })
   const tmp = `${HUB_FILE}.tmp`
   await writeFile(tmp, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
-  await rename(tmp, HUB_FILE)
+  await rename(tmp, WATCH_FILE)
 }
 
 let chain = Promise.resolve()
@@ -224,7 +224,7 @@ async function writeWatches(data) {
   await mkdir(path.dirname(WATCH_FILE), { recursive: true })
   const tmp = `${WATCH_FILE}.tmp`
   await writeFile(tmp, JSON.stringify(data, null, 2), { encoding: 'utf-8', mode: 0o600 })
-  await rename(tmp, HUB_FILE)
+  await rename(tmp, WATCH_FILE)
 }
 
 let watchChain = Promise.resolve()

@@ -1,0 +1,25 @@
+{
+  "watches": [
+    {
+      "id": "watch_1f4659a1-71ef-4791-a2e3-280342155155",
+      "name": "hub-health",
+      "url": "http://127.0.0.1:13002/health",
+      "kind": "status",
+      "intervalSeconds": 60,
+      "enabled": true,
+      "alertUrl": "",
+      "createdAt": "2026-12-13T15:42:12.588Z",
+      "updatedAt": "2026-12-13T15:42:12.588Z",
+      "nextCheckAt": "2026-12-13T15:42:12.588Z",
+      "lastCheckedAt": null,
+      "lastStatusCode": null,
+      "lastHash": null,
+      "lastState": "unknown",
+      "lastChangeAt": null,
+      "lastError": null,
+      "lastDurationMs": null,
+      "consecutiveFailures": 0,
+      "events": []
+    }
+  ]
+}
