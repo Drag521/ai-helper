@@ -29,6 +29,124 @@ const ONLINE_WINDOW_MS = 60_000
 const MAX_OUTPUT_CHARS = 20_000
 const MAX_BODY_BYTES = 1024 * 1024
 
+const DASHBOARD_HTML = `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Chameleon Hub</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0a0a; color: #e8ffe8; margin: 0; }
+  .container { max-width: 600px; margin: 0 auto; padding: 16px; }
+  h1 { color: #33ff33; font-size: 20px; margin-bottom: 16px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { color: #33ff33; font-size: 15px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 10px 16px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 13px; font-family: inherit; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .btn.secondary { border-color: #ffb000; color: #ffb000; }
+  .btn.secondary:hover { background: rgba(255,176,0,0.06); }
+  .btn.danger { border-color: #ff4444; color: #ff4444; }
+  .input { width: 100%; background: #181818; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: inherit; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .status { font-size: 12px; color: #4a7a4a; margin-bottom: 10px; }
+  .status .val { color: #33ff33; font-weight: 700; }
+  .section { margin-top: 20px; }
+  ul { list-style: none; padding: 0; }
+  li { padding: 8px 0; border-bottom: 1px solid rgba(51,255,51,0.08); font-size: 13px; }
+  li:last-child { border-bottom: none; }
+  .mono { font-family: 'Courier New', monospace; font-size: 11px; color: #4a7a4a; }
+  footer { margin-top: 30px; padding-top: 16px; border-top: 1px solid rgba(51,255,51,0.18); color: #4a7a4a; font-size: 11px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[<>] AI HELPER — CHAMELEON HUB</h1>
+  <div class="status">Personal on-device automation · <span class="val">ONLINE</span></div>
+
+  <div class="card section">
+    <h2>Quick Actions</h2>
+    <a href="/terminal" class="btn">[#>] Terminal</a>
+    <a href="/nodes" class="btn">Nodes</a>
+    <a href="/watchtower" class="btn">Watchtower</a>
+    <a href="/config" class="btn secondary">Config</a>
+    <a href="/logs" class="btn secondary">Logs</a>
+  </div>
+
+  <div class="card section">
+    <h2>Queue a Task</h2>
+    <label class="label">Command</label>
+    <input type="text" id="taskCmd" class="input" placeholder="e.g. df -h">
+    <label class="label">Timeout (seconds)</label>
+    <input type="number" id="taskTimeout" class="input" value="30">
+    <label class="label">Requires (comma list)</label>
+    <input type="text" id="taskRequires" class="input" placeholder="e.g. sh, adb">
+    <button class="btn" onclick="queueTask()">Queue Task</button>
+    <div id="taskResult" class="status" style="margin-top:10px;"></div>
+  </div>
+
+  <div class="card section">
+    <h2>Watchtower</h2>
+    <label class="label">URL to Watch</label>
+    <input type="text" id="watchUrl" class="input" placeholder="https://example.com">
+    <label class="label">Type</label>
+    <select id="watchKind" class="input" style="padding:6px; background:#181818; color:#33ff33; border:1px solid rgba(51,255,51,0.18);">
+      <option value="status">Status (up/down)</option>
+      <option value="change">Status + content changes</option>
+    </select>
+    <label class="label">Interval (seconds)</label>
+    <input type="number" id="watchInterval" class="input" value="60">
+    <label class="label">Alert Webhook (optional)</label>
+    <input type="text" id="watchAlert" class="input" placeholder="https://hooks.slack.com/...">
+    <button class="btn" onclick="createWatch()">Start Watching</button>
+    <div id="watchResult" class="status" style="margin-top:10px;"></div>
+  </div>
+
+  <div class="card section">
+    <h2>API Endpoints</h2>
+    <ul>
+      <li><span class="mono">POST</span> /api/nodes — register a device</li>
+      <li><span class="mono">GET</span> /api/nodes — list nodes</li>
+      <li><span class="mono">GET/POST</span> /api/tasks — task queue</li>
+      <li><span class="mono">GET/POST</span> /api/watchtower — website watches</li>
+      <li><span class="mono">POST</span> /api/watchtower/:id/check — run check now</li>
+    </ul>
+  </div>
+
+  <footer>
+    AI Helper — Personal on-device automation · No root · No cloud · Your data, your files
+  </footer>
+</div>
+
+<script>
+async function queueTask() {
+  const cmd = document.getElementById('taskCmd').value.trim()
+  const timeout = document.getElementById('taskTimeout').value || 30
+  const requires = document.getElementById('taskRequires').value.trim()
+  if (!cmd) { document.getElementById('taskResult').textContent = 'Enter a command first'; return }
+  const body = { command: cmd, timeout_seconds: parseInt(timeout), requires: requires ? requires.split(',').map(s=>s.trim()).filter(Boolean) : [] }
+  const res = await fetch('/api/tasks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })
+  const json = await res.json()
+  document.getElementById('taskResult').textContent = json.task ? 'Queued: ' + json.task.id + ' (refresh page to see result)' : (json.error || 'Error')
+}
+
+async function createWatch() {
+  const url = document.getElementById('watchUrl').value.trim()
+  const kind = document.getElementById('watchKind').value
+  const interval = document.getElementById('watchInterval').value || 60
+  const alert = document.getElementById('watchAlert').value.trim()
+  if (!url) { document.getElementById('watchResult').textContent = 'Enter a URL first'; return }
+  const body = { name: url, url, kind, interval_seconds: parseInt(interval), alert_url: alert, enabled: true }
+  const res = await fetch('/api/watchtower', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })
+  const json = await res.json()
+  document.getElementById('watchResult').textContent = json.task ? 'Watch queued' : (json.watch ? 'Watch created: ' + json.watch.id : (json.error || 'Error'))
+}
+</script>
+</body>
+</html>
+\`;
+
 function hashToken(token) {
   return createHash('sha256').update(token).digest('hex')
 }
@@ -529,13 +647,9 @@ async function handle(req, res) {
   const route = `${req.method} ${url.pathname}`
 
   if (route === 'GET /') {
-    return sendJson(res, 200, {
-      name: 'ai-helper micro-hub',
-      message: 'Chameleon hub running. Docs: ARCHITECTURE.md / TERMUX.md',
-      endpoints: ['POST /api/nodes', 'GET /api/nodes', 'POST /api/nodes/heartbeat', 'GET /api/nodes/tasks', 'POST /api/nodes/tasks/result', 'GET /api/tasks', 'POST /api/tasks', 'GET /api/watchtower', 'POST /api/watchtower', 'GET /api/watchtower/:id', 'PATCH /api/watchtower/:id', 'DELETE /api/watchtower/:id', 'POST /api/watchtower/:id/check'],
-    })
+    res.writeHead(200, { 'Content-Type': 'text/html' })
+    return res.end(DASHBOARD_HTML)
   }
-  if (route === 'GET /health') return sendJson(res, 200, { success: true, message: 'ok', hub: 'micro' })
 
   if (route === 'POST /api/nodes') {
     const body = await readBody(req)
