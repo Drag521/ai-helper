@@ -129,9 +129,10 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
+import { spawn } from 'child_process'
+
 async function runShellCommand(command, timeoutSeconds) {
   return new Promise((resolve) => {
-    const { spawn } = await import('child_process')
     const shell = resolveShellPath()
     const args = process.platform === 'win32'
       ? (shell.toLowerCase().includes('cmd') ? ['/c', command] : ['-Command', command])
