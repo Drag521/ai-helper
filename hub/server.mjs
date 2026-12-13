@@ -20,6 +20,294 @@ const WATCH_ALERT_TIMEOUT_MS = 10_000
 const WATCH_MAX_BODY_BYTES = 1_000_000
 const WATCH_TICK_MS = 15_000
 
+const TERMINAL_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Terminal</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, monospace; background: #0a0a0a; color: #33ff33; margin: 0; }
+  .container { max-width: 100%; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 16px; margin-bottom: 12px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .card h2 { color: #33ff33; font-size: 13px; margin-bottom: 10px; text-transform: uppercase; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 8px 14px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 12px; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .btn.secondary { border-color: #ffb000; color: #ffb000; }
+  .input { width: 100%; background: #0a0a0a; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .status { font-size: 12px; color: #4a7a4a; margin-bottom: 10px; }
+  .output { background: #000; border: 1px solid #333; border-radius: 4px; padding: 10px; font-family: monospace; font-size: 12px; max-height: 400px; overflow-y: auto; color: #33ff33; white-space: pre-wrap; }
+  .line { margin: 4px 0; }
+  .line.system { color: #ffb000; }
+  .line.success { color: #33ff33; }
+  .line.error { color: #ff4444; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[#>] TERMINAL</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <div class="output" id="output">
+      <div class="line system">AI Helper Terminal Ready</div>
+      <div class="line system">Type a command and press Queue</div>
+    </div>
+  </div>
+  <div class="card section">
+    <label class="label">Command</label>
+    <input type="text" id="termCmd" class="input" placeholder="e.g. df -h">
+    <label class="label">Timeout (seconds)</label>
+    <input type="number" id="termTimeout" class="input" value="30">
+    <button class="btn" onclick="runCommand()">Run Command</button>
+    <div id="termResult" class="status" style="margin-top:10px;"></div>
+  </div>
+</div>
+
+<script>
+async function runCommand() {
+  const cmd = document.getElementById('termCmd').value.trim()
+  const timeout = document.getElementById('termTimeout').value || 30
+  if (!cmd) return
+  const out = document.getElementById('output')
+  out.innerHTML += '<div class="line system">$ ' + cmd + '</div>'
+  const body = { command: cmd, timeout_seconds: parseInt(timeout), requires: [] }
+  const res = await fetch('/api/tasks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })
+  const json = await res.json()
+  document.getElementById('termResult').textContent = json.task ? 'Task queued: ' + json.task.id : (json.error || 'Error')
+  document.getElementById('termCmd').value = ''
+}
+</script>
+</body>
+</html>`
+
+const NODES_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Nodes</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0a0a; color: #e8ffe8; margin: 0; }
+  .container { max-width: 600px; margin: 0 auto; padding: 16px; }
+  h1 { color: #33ff33; font-size: 20px; margin-bottom: 16px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { color: #33ff33; font-size: 15px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 10px 16px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 13px; font-family: inherit; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .input { width: 100%; background: #181818; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: inherit; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .status { font-size: 12px; color: #4a7a4a; margin-bottom: 10px; }
+  .status .val { color: #33ff33; font-weight: 700; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+  .badge.up { background: rgba(51,255,51,0.12); color: #33ff33; border: 1px solid rgba(51,255,51,0.3); }
+  .badge.down { background: rgba(255,68,68,0.12); color: #ff4444; border: 1px solid rgba(255,68,68,0.3); }
+  .badge.unknown { background: rgba(255,176,0,0.12); color: #ffb000; border: 1px solid rgba(255,176,0,0.3); }
+  ul { list-style: none; padding: 0; }
+  li { padding: 8px 0; border-bottom: 1px solid rgba(51,255,51,0.08); font-size: 13px; }
+  li:last-child { border-bottom: none; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[<>] NODES</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <h2>Registered Nodes</h2>
+    <div id="nodesList" class="status">Loading nodes...</div>
+  </div>
+</div>
+
+<script>
+async function loadNodes() {
+  const res = await fetch('/api/nodes')
+  const json = await res.json()
+  const list = document.getElementById('nodesList')
+  if (!json.nodes || json.nodes.length === 0) {
+    list.innerHTML = '<div style="color:#4a7a4a">No nodes registered yet.</div>'
+    return
+  }
+  list.innerHTML = json.nodes.map(n => `
+    <div style="padding:8px 0; border-bottom:1px solid rgba(51,255,51,0.08); font-size:13px;">
+      <span style="color:#33ff33;font-weight:700">${n.name}</span>
+      <span style="color:#var(--green-dim); margin-left:8px">${n.platform}/${n.arch}</span>
+      <span class="badge ${n.online ? 'up' : 'down'}">${n.online ? 'ONLINE' : 'OFFLINE'}</span>
+      <div style="color:#4a7a4a; font-size:11px; margin-top:4px">Shell: ${n.shell || '?'}</div>
+      <div style="color:#4a7a4a; font-size:11px">Commands: ${(n.commands || []).join(', ') || 'none'}</div>
+    </div>
+  `).join('')
+}
+loadNodes()
+</script>
+</body>
+</html>`
+
+const WATCHTOWER_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Watchtower</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0a0a; color: #e8ffe8; margin: 0; }
+  .container { max-width: 600px; margin: 0 auto; padding: 16px; }
+  h1 { color: #33ff33; font-size: 20px; margin-bottom: 16px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { color: #33ff33; font-size: 15px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 10px 16px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 13px; font-family: inherit; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .input { width: 100%; background: #181818; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: inherit; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .status { font-size: 12px; color: #4a7a4a; margin-bottom: 10px; }
+  .status .val { color: #33ff33; font-weight: 700; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+  .badge.up { background: rgba(51,255,51,0.12); color: #33ff33; border: 1px solid rgba(51,255,51,0.3); }
+  .badge.down { background: rgba(255,68,68,0.12); color: #ff4444; border: 1px solid rgba(255,68,68,0.3); }
+  ul { list-style: none; padding: 0; }
+  li { padding: 8px 0; border-bottom: 1px solid rgba(51,255,51,0.08); font-size: 13px; }
+  li:last-child { border-bottom: none; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[!] WATCHTOWER</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <h2>Watched Sites</h2>
+    <div id="watchesList" class="status">Loading watches...</div>
+  </div>
+</div>
+
+<script>
+async function loadWatches() {
+  const res = await fetch('/api/watchtower')
+  const json = await res.json()
+  const list = document.getElementById('watchesList')
+  if (!json.watches || json.watches.length === 0) {
+    list.innerHTML = '<div style="color:#4a7a4a">No watches yet.</div>'
+    return
+  }
+  list.innerHTML = json.watches.map(w => `
+    <div style="padding:8px 0; border-bottom:1px solid rgba(51,255,51,0.08); font-size:13px;">
+      <span style="color:#33ff33;font-weight:700">${w.name}</span>
+      <span class="badge ${w.lastState === 'up' ? 'up' : w.lastState === 'down' ? 'down' : 'unknown'}">${w.lastState || 'unknown'}</span>
+      <div style="color:#4a7a4a; font-size:11px; margin-top:4px">${w.url}</div>
+      <div style="color:#4a7a4a; font-size:11px">Last: ${w.lastStatusCode ? w.lastStatusCode : '—'} · ${w.consecutiveFailures > 0 ? w.consecutiveFailures + ' fails' : 'ok'}</div>
+    </div>
+  `).join('')
+}
+loadWatches()
+</script>
+</body>
+</html>`
+
+const CONFIG_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Config</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0a0a; color: #e8ffe8; margin: 0; }
+  .container { max-width: 600px; margin: 0 auto; padding: 16px; }
+  h1 { color: #33ff33; font-size: 20px; margin-bottom: 16px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { color: #33ff33; font-size: 15px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 10px 16px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 13px; font-family: inherit; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .input { width: 100%; background: #181818; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: inherit; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .status { font-size: 12px; color: #4a7a4a; margin-bottom: 10px; }
+  .status .val { color: #33ff33; font-weight: 700; }
+  .label-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #4a7a4a; margin-top: 10px; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[*] CONFIG</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <h2>Destructive Mode</h2>
+    <div class="status">Current mode: <span class="val">MODE_B (SAFE)</span></div>
+    <div class="label-inline">
+      <input type="checkbox" id="modeToggle" style="margin:0">
+      <label>Allow destructive commands (Mode A - Live)</label>
+    </div>
+    <div style="color:#4a7a4a; font-size:11px; margin-top:8px">Mode B blocks destructive commands like rm -rf /, apt-get remove, etc.</div>
+  </div>
+</div>
+
+<script>
+const modeToggle = document.getElementById('modeToggle')
+modeToggle.addEventListener('change', () => {
+  console.log('Mode toggle:', modeToggle.checked)
+})
+</script>
+</body>
+</html>`
+
+const LOGS_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Logs</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, monospace; background: #0a0a0a; color: #33ff33; margin: 0; }
+  .container { max-width: 100%; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 16px; margin-bottom: 12px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .card h2 { color: #33ff33; font-size: 13px; margin-bottom: 10px; text-transform: uppercase; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 8px 14px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 12px; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .input { width: 100%; background: #0a0a0a; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .output { background: #000; border: 1px solid #333; border-radius: 4px; padding: 10px; font-family: monospace; font-size: 12px; max-height: 400px; overflow-y: auto; color: #33ff33; white-space: pre-wrap; }
+  .line { margin: 4px 0; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[>] LOGS</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <h2>Run History</h2>
+    <div id="logsOutput" class="output">Loading logs...</div>
+  </div>
+</div>
+
+<script>
+async function loadLogs() {
+  const res = await fetch('/api/tasks')
+  const json = await res.json()
+  const out = document.getElementById('logsOutput')
+  if (!json.tasks || json.tasks.length === 0) {
+    out.innerHTML = '<div class="line">No runs yet.</div>'
+    return
+  }
+  out.innerHTML = json.tasks.map(t => `
+    <div class="line">
+      <span style="color:#4a7a4a">${new Date(t.createdAt).toLocaleTimeString()}</span>
+      <span style="color:${t.status === 'success' ? '#33ff33' : '#ff4444'}">${t.status}</span>
+      <span style="color:#e8ffe8"> ${t.command}</div>
+      <div style="color:#4a7a4a; font-size:11px; margin-left:20px">Exit: ${t.result?.exit_code ?? '—'} · ${t.result?.duration_ms ?? '—'}ms</div>
+      ${t.result?.stdout ? '<div style="color:#33ff33; margin-left:20px">' + t.result.stdout.slice(0,200) + '</div>' : ''}
+      ${t.result?.stderr ? '<div style="color:#ff4444; margin-left:20px">' + t.result.stderr.slice(0,200) + '</div>' : ''}
+    </div>
+  `).join('')
+}
+loadLogs()
+</script>
+</body>
+</html>`
+
+
 function hashToken(token) {
   return createHash('sha256').update(token).digest('hex')
 }
