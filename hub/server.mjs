@@ -149,6 +149,18 @@ async function createWatch() {
 </body>
 </html>`
 
+const PAGES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pages')
+
+async function sendPage(res, filename) {
+  try {
+    const html = await readFile(path.join(PAGES_DIR, filename), 'utf-8')
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.end(html)
+  } catch {
+    sendJson(res, 404, { error: `Page not found: ${filename}` })
+  }
+}
+
 function hashToken(token) {
   return createHash('sha256').update(token).digest('hex')
 }
@@ -647,32 +659,16 @@ function requireAdmin(req) {
 async function handle(req, res) {
   const url = new URL(req.url, 'http://localhost')
   const route = `${req.method} ${url.pathname}`
-  console.log('[DEBUG route]', route, '| method:', req.method, '| pathname:', url.pathname)
 
   if (route === 'GET /') {
     res.writeHead(200, { 'Content-Type': 'text/html' })
     return res.end(DASHBOARD_HTML)
   }
-  if (route === 'GET /terminal') {
-    res.writeHead(200, { 'Content-Type': 'text/html' })
-    return res.end(TERMINAL_HTML)
-  }
-  if (route === 'GET /nodes') {
-    res.writeHead(200, { 'Content-Type': 'text/html' })
-    return res.end(NODES_HTML)
-  }
-  if (route === 'GET /watchtower') {
-    res.writeHead(200, { 'Content-Type': 'text/html' })
-    return res.end(WATCHTOWER_HTML)
-  }
-  if (route === 'GET /config') {
-    res.writeHead(200, { 'Content-Type': 'text/html' })
-    return res.end(CONFIG_HTML)
-  }
-  if (route === 'GET /logs') {
-    res.writeHead(200, { 'Content-Type': 'text/html' })
-    return res.end(LOGS_HTML)
-  }
+  if (route === 'GET /terminal') return sendPage(res, 'terminal.html')
+  if (route === 'GET /nodes') return sendPage(res, 'nodes.html')
+  if (route === 'GET /watchtower') return sendPage(res, 'watchtower.html')
+  if (route === 'GET /config') return sendPage(res, 'config.html')
+  if (route === 'GET /logs') return sendPage(res, 'logs.html')
   if (route === 'GET /health') return sendJson(res, 200, { success: true, message: 'ok', hub: 'micro' })
 
   if (route === 'POST /api/nodes') {

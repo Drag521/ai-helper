@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Watchtower</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}body{font-family:system-ui,sans-serif;background:#0a0a0a;color:#e8ffe8;margin:0;padding:16px}.wrap{max-width:760px;margin:auto}h1{color:#33ff33;font-size:20px;margin-bottom:12px}.card{background:#111;border:1px solid rgba(51,255,51,.18);border-radius:8px;padding:16px;margin:14px 0}.btn{display:inline-block;background:#181818;border:1px solid #33ff33;color:#33ff33;padding:9px 14px;border-radius:4px;text-decoration:none;cursor:pointer;font:inherit;margin:3px}.btn.secondary{border-color:#ffb000;color:#ffb000}.btn.danger{border-color:#ff4444;color:#ff4444}.input{width:100%;background:#181818;border:1px solid rgba(51,255,51,.2);color:#33ff33;padding:10px;border-radius:4px;font:inherit;margin:6px 0 12px}.label{color:#4a7a4a;font-size:11px;text-transform:uppercase}.badge{display:inline-block;padding:2px 8px;border-radius:4px;font-size:11px;font-weight:700;margin-left:8px}.up{background:rgba(51,255,51,.12);color:#33ff33;border:1px solid rgba(51,255,51,.3)}.down{background:rgba(255,68,68,.12);color:#ff4444;border:1px solid rgba(255,68,68,.3)}.unknown{background:rgba(255,176,0,.12);color:#ffb000;border:1px solid rgba(255,176,0,.3)}.meta{color:#7aa57a;font-size:12px;line-height:1.6;margin-top:6px}.error{color:#ff4444}
+</style>
+</head>
+<body><main class="wrap">
+<h1>[!] WATCHTOWER</h1>
+<p><a class="btn secondary" href="/">← Hub dashboard</a> <button class="btn" id="refresh">Refresh</button></p>
+<section class="card">
+  <h2>New watch</h2>
+  <label class="label" for="name">Name</label><input id="name" class="input" placeholder="Example status page">
+  <label class="label" for="url">URL to watch</label><input id="url" class="input" placeholder="https://example.com">
+  <label class="label" for="kind">Type</label>
+  <select id="kind" class="input"><option value="status">Status only</option><option value="change">Status + content changes</option></select>
+  <label class="label" for="interval">Interval (seconds, minimum 60)</label><input id="interval" class="input" type="number" min="60" value="300">
+  <label class="label" for="alert">Alert webhook (optional)</label><input id="alert" class="input" placeholder="https://…">
+  <button class="btn" id="create">Start watching</button>
+  <p id="result" class="meta"></p>
+</section>
+<section class="card"><h2>Watches</h2><div id="list">Loading…</div></section>
+</main>
+<script>
+function adminHeaders() {
+  const token = window.localStorage.getItem('hubAdminToken');
+  return token ? {'x-hub-token': token} : {};
+}
+async function load() {
+  const list = document.getElementById('list');
+  try {
+    const res = await fetch('/api/watchtower', {headers: adminHeaders()});
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    const watches = data.watches || [];
+    if (!watches.length) { list.textContent = 'No watches yet.'; return; }
+    list.replaceChildren(...watches.map(watch => {
+      const box = document.createElement('div');
+      box.style.padding = '10px 0';
+      box.style.borderBottom = '1px solid rgba(51,255,51,.08)';
+      const title = document.createElement('div');
+      const badge = document.createElement('span'); badge.className = 'badge ' + watch.lastState; badge.textContent = (watch.enabled ? watch.lastState : 'paused').toUpperCase();
+      title.append(document.createTextNode(watch.name), badge);
+      const meta = document.createElement('div'); meta.className = 'meta';
+      meta.textContent = `${watch.url} · every ${watch.intervalSeconds}s · HTTP ${watch.lastStatusCode ?? '—'} · checked ${watch.lastCheckedAt ? new Date(watch.lastCheckedAt).toLocaleString() : 'never'}`;
+      const actions = document.createElement('div');
+      const check = document.createElement('button'); check.className = 'btn'; check.textContent = 'Check now';
+      check.addEventListener('click', async () => { await fetch('/api/watchtower/' + encodeURIComponent(watch.id) + '/check', {method: 'POST', headers: adminHeaders()}); load(); });
+      const toggle = document.createElement('button'); toggle.className = 'btn secondary'; toggle.textContent = watch.enabled ? 'Pause' : 'Resume';
+      toggle.addEventListener('click', async () => { await fetch('/api/watchtower/' + encodeURIComponent(watch.id), {method: 'PATCH', headers: {'Content-Type': 'application/json', ...adminHeaders()}, body: JSON.stringify({enabled: !watch.enabled})}); load(); });
+      const del = document.createElement('button'); del.className = 'btn danger'; del.textContent = 'Delete';
+      del.addEventListener('click', async () => { if (confirm('Delete this watch?')) { await fetch('/api/watchtower/' + encodeURIComponent(watch.id), {method: 'DELETE', headers: adminHeaders()}); load(); } });
+      actions.append(check, toggle, del);
+      box.append(title, meta, actions);
+      return box;
+    }));
+  } catch (err) {
+    list.textContent = err.message;
+    list.className = 'error';
+  }
+}
+document.getElementById('create').addEventListener('click', async () => {
+  const result = document.getElementById('result');
+  const body = {
+    name: document.getElementById('name').value.trim(),
+    url: document.getElementById('url').value.trim(),
+    kind: document.getElementById('kind').value,
+    interval_seconds: Number(document.getElementById('interval').value || 300),
+    alert_url: document.getElementById('alert').value.trim(),
+    enabled: true
+  };
+  const res = await fetch('/api/watchtower', {method: 'POST', headers: {'Content-Type': 'application/json', ...adminHeaders()}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  result.textContent = res.ok ? 'Watch created.' : (data.error || ('HTTP ' + res.status));
+  if (res.ok) load();
+});
+document.getElementById('refresh').addEventListener('click', load);
+load();
+</script>
+</body>
+</html>
