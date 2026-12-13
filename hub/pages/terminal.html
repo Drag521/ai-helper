@@ -5,74 +5,56 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AI Helper — Terminal</title>
 <style>
-  *{box-sizing:border-box;margin:0;padding:0}body{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#0a0a0a;color:#e8ffe8;margin:0;padding:16px}.wrap{max-width:760px;margin:auto}h1{color:#33ff33;font-family:system-ui,sans-serif;font-size:20px;margin-bottom:12px}.card{background:#111;border:1px solid rgba(51,255,51,.18);border-radius:8px;padding:16px;margin:14px 0}.btn{display:inline-block;background:#181818;border:1px solid #33ff33;color:#33ff33;padding:9px 14px;border-radius:4px;text-decoration:none;cursor:pointer;font:inherit}.btn.secondary{border-color:#ffb000;color:#ffb000}.btn:hover{background:rgba(51,255,51,.07)}.input{width:100%;background:#181818;border:1px solid rgba(51,255,51,.2);color:#33ff33;padding:10px;border-radius:4px;font:inherit;margin:6px 0 12px}.label{color:#4a7a4a;font-size:11px;text-transform:uppercase}.output{background:#000;border:1px solid #2b2b2b;border-radius:4px;padding:12px;min-height:180px;white-space:pre-wrap;color:#33ff33}.muted{color:#4a7a4a}.error{color:#ff4444}
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Courier New', monospace; background: #0a0a0a; color: #33ff33; margin: 0; }
+  .container { max-width: 100%; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 16px; margin-bottom: 12px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .card h2 { color: #33ff33; font-size: 13px; margin-bottom: 10px; text-transform: uppercase; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 8px 14px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 12px; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .btn.secondary { border-color: #ffb000; color: #ffb000; }
+  .input { width: 100%; background: #0a0a0a; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .output { background: #000; border: 1px solid #333; border-radius: 4px; padding: 10px; font-family: monospace; font-size: 12px; max-height: 400px; overflow-y: auto; color: #33ff33; white-space: pre-wrap; }
+  .line { margin: 4px 0; }
+  .line.system { color: #ffb000; }
+  .line.success { color: #33ff33; }
+  .line.error { color: #ff4444; }
 </style>
 </head>
-<body><main class="wrap">
-<h1>[#&gt;] TERMINAL</h1>
-<p><a class="btn secondary" href="/">← Hub dashboard</a></p>
-<section class="card">
-  <h2>Run through a registered node</h2>
-  <p class="muted">The hub queues the command; an online agent executes it locally.</p>
-  <div id="output" class="output">Ready.</div>
-</section>
-<section class="card">
-  <label class="label" for="cmd">Command</label>
-  <input id="cmd" class="input" placeholder="uname -a">
-  <label class="label" for="requires">Requires (comma-separated, optional)</label>
-  <input id="requires" class="input" placeholder="sh">
-  <label class="label" for="timeout">Timeout seconds</label>
-  <input id="timeout" class="input" type="number" min="1" max="600" value="30">
-  <button class="btn" id="run">Run command</button>
-  <p id="status" class="muted"></p>
-</section>
-</main>
+<body>
+<div class="container">
+  <h1>[#>] TERMINAL</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <div class="output" id="output">
+      <div class="line system">AI Helper Terminal Ready</div>
+      <div class="line system">Type a command and press Queue</div>
+    </div>
+  </div>
+  <div class="card section">
+    <label class="label">Command</label>
+    <input type="text" id="termCmd" class="input" placeholder="e.g. df -h">
+    <label class="label">Timeout (seconds)</label>
+    <input type="number" id="termTimeout" class="input" value="30">
+    <button class="btn" onclick="runCommand()">Run Command</button>
+    <div id="termResult" class="status" style="margin-top:10px;"></div>
+  </div>
+</div>
 <script>
-const output = document.getElementById('output');
-const status = document.getElementById('status');
-function adminHeaders() {
-  const token = window.localStorage.getItem('hubAdminToken');
-  return token ? {'x-hub-token': token} : {};
+async function runCommand() {
+  const cmd = document.getElementById('termCmd').value.trim()
+  const timeout = document.getElementById('termTimeout').value || 30
+  if (!cmd) return
+  const out = document.getElementById('output')
+  out.innerHTML += '<div class="line system">$ ' + cmd + '</div>'
+  const body = { command: cmd, timeout_seconds: parseInt(timeout), requires: [] }
+  const res = await fetch('/api/tasks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })
+  const json = await res.json()
+  document.getElementById('termResult').textContent = json.task ? 'Task queued: ' + json.task.id : (json.error || 'Error')
+  document.getElementById('termCmd').value = ''
 }
-function line(text, cls = '') {
-  const div = document.createElement('div');
-  div.className = cls;
-  div.textContent = text;
-  output.appendChild(div);
-  output.scrollTop = output.scrollHeight;
-}
-async function waitForTask(id) {
-  for (let i = 0; i < 45; i++) {
-    const res = await fetch('/api/tasks', {headers: adminHeaders()});
-    const data = await res.json().catch(() => ({}));
-    const task = (data.tasks || []).find(t => t.id === id);
-    if (task && (task.status === 'success' || task.status === 'fail')) return task;
-    status.textContent = task ? ('Status: ' + task.status) : 'Waiting for task…';
-    await new Promise(r => setTimeout(r, 2000));
-  }
-  return null;
-}
-document.getElementById('run').addEventListener('click', async () => {
-  const command = document.getElementById('cmd').value.trim();
-  if (!command) return;
-  line('$ ' + command, 'muted');
-  const requires = document.getElementById('requires').value.split(',').map(s => s.trim()).filter(Boolean);
-  const body = {command, timeout_seconds: Number(document.getElementById('timeout').value || 30), requires};
-  const res = await fetch('/api/tasks', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json', ...adminHeaders()},
-    body: JSON.stringify(body)
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) { line(data.error || ('HTTP ' + res.status), 'error'); return; }
-  line('Queued ' + data.task.id, 'muted');
-  const done = await waitForTask(data.task.id);
-  if (!done) { line('Timed out waiting for a capable online node.', 'error'); return; }
-  line(done.status === 'success' ? '✓ success' : '✗ failed', done.status === 'success' ? '' : 'error');
-  if (done.result?.stdout) line(done.result.stdout);
-  if (done.result?.stderr) line(done.result.stderr, 'error');
-  status.textContent = 'Finished.';
-});
 </script>
 </body>
 </html>

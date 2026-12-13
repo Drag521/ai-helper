@@ -66,3 +66,7 @@ next-env.d.ts
 # secrets — never commit
 .project
 .gumroad-token
+
+# Runtime hub data/logs — never commit
+/hub.json
+/hub.log
