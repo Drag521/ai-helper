@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Terminal</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: 'Courier New', monospace; background: #0a0a0a; color: #33ff33; margin: 0; }
+  .container { max-width: 100%; margin: 0 auto; padding: 12px; }
+  h1 { font-size: 16px; margin-bottom: 12px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 12px; margin-bottom: 12px; }
+  .card h2 { color: #33ff33; font-size: 13px; margin-bottom: 10px; text-transform: uppercase; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 8px 14px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 12px; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .btn.secondary { border-color: #ffb000; color: #ffb000; }
+  .input { width: 100%; background: #0a0a0a; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: monospace; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .output { background: #000; border: 1px solid #333; border-radius: 4px; padding: 10px; font-family: monospace; font-size: 12px; max-height: 400px; overflow-y: auto; color: #33ff33; white-space: pre-wrap; }
+  .line { margin: 4px 0; }
+  .line.system { color: #ffb000; }
+  .line.success { color: #33ff33; }
+  .line.error { color: #ff4444; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[#>] TERMINAL</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <div class="output" id="output">
+      <div class="line system">AI Helper Terminal Ready</div>
+      <div class="line system">Type a command and press Queue</div>
+    </div>
+  </div>
+  <div class="card section">
+    <label class="label">Command</label>
+    <input type="text" id="termCmd" class="input" placeholder="e.g. df -h">
+    <label class="label">Timeout (seconds)</label>
+    <input type="number" id="termTimeout" class="input" value="30">
+    <button class="btn" onclick="runCommand()">Run Command</button>
+    <div id="termResult" class="status" style="margin-top:10px;"></div>
+  </div>
+</div>
+<script>
+async function runCommand() {
+  const cmd = document.getElementById('termCmd').value.trim()
+  const timeout = document.getElementById('termTimeout').value || 30
+  if (!cmd) return
+  const out = document.getElementById('output')
+  out.innerHTML += '<div class="line system">$ ' + cmd + '</div>'
+  const body = { command: cmd, timeout_seconds: parseInt(timeout), requires: [] }
+  const res = await fetch('/api/tasks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })
+  const json = await res.json()
+  document.getElementById('termResult').textContent = json.task ? 'Task queued: ' + json.task.id : (json.error || 'Error')
+  document.getElementById('termCmd').value = ''
+}
+</script>
+</body>
+</html>

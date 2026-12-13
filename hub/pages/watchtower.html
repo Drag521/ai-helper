@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Helper — Watchtower</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0a0a0a; color: #e8ffe8; margin: 0; }
+  .container { max-width: 600px; margin: 0 auto; padding: 16px; }
+  h1 { color: #33ff33; font-size: 20px; margin-bottom: 16px; letter-spacing: 0.05em; }
+  .card { background: #111; border: 1px solid rgba(51,255,51,0.18); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+  .card h2 { color: #33ff33; font-size: 15px; margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .btn { display: inline-block; background: #181818; border: 1px solid #33ff33; color: #33ff33; padding: 10px 16px; margin: 4px 4px 4px 0; text-decoration: none; border-radius: 4px; font-size: 13px; font-family: inherit; cursor: pointer; }
+  .btn:hover { background: rgba(51,255,51,0.06); }
+  .input { width: 100%; background: #181818; border: 1px solid rgba(51,255,51,0.18); color: #33ff33; padding: 10px; border-radius: 4px; font-family: inherit; font-size: 13px; margin-bottom: 10px; }
+  .label { color: #4a7a4a; font-size: 11px; margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.03em; }
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 700; }
+  .badge.up { background: rgba(51,255,51,0.12); color: #33ff33; border: 1px solid rgba(51,255,51,0.3); }
+  .badge.down { background: rgba(255,68,68,0.12); color: #ff4444; border: 1px solid rgba(255,68,68,0.3); }
+  ul { list-style: none; padding: 0; }
+  li { padding: 8px 0; border-bottom: 1px solid rgba(51,255,51,0.08); font-size: 13px; }
+  li:last-child { border-bottom: none; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>[!] WATCHTOWER</h1>
+  <a href="/" class="btn secondary">← Back</a>
+  <div class="card section">
+    <h2>Watched Sites</h2>
+    <div id="watchesList" class="status">Loading watches...</div>
+  </div>
+</div>
+<script>
+async function loadWatches() {
+  const res = await fetch('/api/watchtower')
+  const json = await res.json()
+  const list = document.getElementById('watchesList')
+  if (!json.watches || json.watches.length === 0) {
+    list.innerHTML = '<div style="color:#4a7a4a">No watches yet.</div>'
+    return
+  }
+  list.innerHTML = json.watches.map(w => `
+    <div style="padding:8px 0; border-bottom:1px solid rgba(51,255,51,0.08); font-size:13px;">
+      <span style="color:#33ff33;font-weight:700">${w.name}</span>
+      <span class="badge ${w.lastState === 'up' ? 'up' : w.lastState === 'down' ? 'down' : 'unknown'}">${w.lastState || 'unknown'}</span>
+      <div style="color:#4a7a4a; font-size:11px; margin-top:4px">${w.url}</div>
+      <div style="color:#4a7a4a; font-size:11px">Last: ${w.lastStatusCode ? w.lastStatusCode : '—'} · ${w.consecutiveFailures > 0 ? w.consecutiveFailures + ' fails' : 'ok'}</div>
+    </div>
+  `).join('')
+}
+loadWatches()
+</script>
+</body>
+</html>
