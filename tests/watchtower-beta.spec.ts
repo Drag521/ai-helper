@@ -6,6 +6,9 @@ const stamp = Date.now().toString(36)
 // Watchtower beta: public request (no admin token) creates a clamped,
 // prefixed watch with contact stored; invalid input is rejected.
 test('watchtower beta request: public create, clamp, contact, cleanup', async ({ request }) => {
+  // Fresh beta rate-limit bucket per run (all browser projects share one CI IP)
+  const clientIp = `10.${1 + Math.floor(Math.random() * 254)}.${1 + Math.floor(Math.random() * 254)}.${1 + Math.floor(Math.random() * 254)}`
+  const betaHeaders = { 'x-forwarded-for': clientIp }
   const target = createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html' })
     res.end('<html><body>beta target ok</body></html>')
@@ -18,11 +21,13 @@ test('watchtower beta request: public create, clamp, contact, cleanup', async ({
   let watchId = ''
   try {
     const bad = await request.post('/api/watchtower/request', {
+      headers: betaHeaders,
       data: { url: 'not-a-url', contact: 'someone@example.com' },
     })
     expect(bad.status()).toBe(400)
 
     const created = await request.post('/api/watchtower/request', {
+      headers: betaHeaders,
       data: {
         url: pageUrl,
         kind: 'status',
