@@ -27,6 +27,8 @@ export interface WatchRecord {
   intervalSeconds: number
   enabled: boolean
   alertUrl: string
+  /** Beta requester contact (handle/email/URL) — set only via the public beta endpoint. */
+  contact?: string
   createdAt: string
   updatedAt: string
   nextCheckAt: string
@@ -52,6 +54,7 @@ export interface CreateWatchInput {
   intervalSeconds: number
   enabled: boolean
   alertUrl: string
+  contact?: string
 }
 
 export interface CheckOutcome {
@@ -122,6 +125,7 @@ export async function createWatch(input: CreateWatchInput): Promise<WatchRecord>
     intervalSeconds: input.intervalSeconds,
     enabled: input.enabled,
     alertUrl: input.alertUrl,
+    ...(input.contact ? { contact: input.contact } : {}),
     createdAt: now,
     updatedAt: now,
     nextCheckAt: now,
@@ -264,4 +268,66 @@ export function normalizeWatchInput(body: Record<string, unknown>, partial = fal
     value.enabled = typeof body.enabled === 'boolean' ? body.enabled : true
   }
   return { value }
+}
+
+export const BETA_MAX_WATCHES = 100
+export const BETA_MIN_INTERVAL_SECONDS = 300
+
+/**
+ * Public beta watch request normalization. Stricter than admin creation:
+ * interval is clamped to >= 300s, name defaults to the URL hostname, and
+ * `contact` may be a webhook URL (used as alertUrl) or a plain
+ * handle/email stored for operator follow-up.
+ */
+export function normalizeBetaRequest(body: Record<string, unknown>): NormalizedWatchInput {
+  const url = validHttpUrl(body.url)
+  if (!url) return { value: {}, error: 'url must be a valid http(s) URL' }
+  if (url.length > 2048) return { value: {}, error: 'url is too long (max 2048 chars)' }
+
+  const kind = body.kind ?? 'status'
+  if (kind !== 'status' && kind !== 'change') return { value: {}, error: "kind must be 'status' or 'change'" }
+
+  const rawInterval = body.interval_seconds ?? body.intervalSeconds ?? BETA_MIN_INTERVAL_SECONDS
+  if (typeof rawInterval !== 'number' || !Number.isFinite(rawInterval)) {
+    return { value: {}, error: 'interval_seconds must be a number' }
+  }
+
+  let name = ''
+  if (typeof body.name === 'string' && body.name.trim()) {
+    if (body.name.trim().length > 120) return { value: {}, error: 'name is too long (max 120 chars)' }
+    name = body.name.trim()
+  } else {
+    name = new URL(url).hostname
+  }
+
+  const contactRaw = typeof body.contact === 'string' ? body.contact.trim() : ''
+  if (contactRaw.length > 120) return { value: {}, error: 'contact is too long (max 120 chars)' }
+  const contactUrl = contactRaw ? validHttpUrl(contactRaw) : null
+
+  return {
+    value: {
+      name: '[beta] ' + name,
+      url,
+      kind,
+      intervalSeconds: Math.min(86_400, Math.max(BETA_MIN_INTERVAL_SECONDS, Math.round(rawInterval))),
+      enabled: true,
+      alertUrl: contactUrl ?? '',
+      ...(contactRaw ? { contact: contactRaw } : {}),
+    },
+  }
+}
+
+const betaHits = new Map<string, number[]>()
+
+/** In-process beta rate limit: max 5 requests per IP per hour. */
+export function checkBetaRateLimit(key: string, now = Date.now()): boolean {
+  const windowStart = now - 3_600_000
+  const hits = (betaHits.get(key) ?? []).filter((t) => t > windowStart)
+  if (hits.length >= 5) {
+    betaHits.set(key, hits)
+    return false
+  }
+  hits.push(now)
+  betaHits.set(key, hits)
+  return true
 }

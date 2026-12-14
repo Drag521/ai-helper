@@ -34,6 +34,12 @@ export default function WatchtowerPage() {
   const [creating, setCreating] = useState(false)
   const [notice, setNotice] = useState('')
 
+  const [betaContact, setBetaContact] = useState('')
+  const [betaUrl, setBetaUrl] = useState('')
+  const [betaKind, setBetaKind] = useState<'status' | 'change'>('status')
+  const [betaBusy, setBetaBusy] = useState(false)
+  const [betaNotice, setBetaNotice] = useState('')
+
   const fetchAll = useCallback(async () => {
     try {
       const res = await fetch('/api/watchtower', { headers: adminHeaders() })
@@ -122,6 +128,29 @@ export default function WatchtowerPage() {
     }
   }
 
+  async function requestBetaWatch(e: React.FormEvent) {
+    e.preventDefault()
+    setBetaBusy(true)
+    setBetaNotice('')
+    try {
+      const res = await fetch('/api/watchtower/request', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: betaUrl.trim(), kind: betaKind, contact: betaContact.trim() }),
+      })
+      const json = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`)
+      setBetaNotice('Watch requested: ' + (json.watch?.name ?? betaUrl))
+      setBetaContact('')
+      setBetaUrl('')
+      await fetchAll()
+    } catch (err) {
+      setBetaNotice(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBetaBusy(false)
+    }
+  }
+
   const inputStyle: React.CSSProperties = {
     background: 'var(--surface2)',
     border: '1px solid var(--border)',
@@ -173,6 +202,25 @@ export default function WatchtowerPage() {
           onChange={e => saveToken(e.target.value)}
         />
       </div>
+
+      <form onSubmit={requestBetaWatch} style={{ border: '1px dashed var(--border)', background: 'var(--surface)', padding: 16, marginBottom: 24 }}>
+        <div style={{ color: 'var(--green-dim)', fontSize: 11, marginBottom: 8 }}>BETA — REQUEST A WATCH (no account needed)</div>
+        <div style={{ color: 'var(--green-dim)', fontSize: 12, marginBottom: 10, lineHeight: 1.6 }}>
+          Tell us a page to watch. Checked at least every 5 minutes. Put a webhook URL in Contact to get alerts automatically, or leave a handle/email and we’ll follow up.
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 2fr', gap: 12, marginBottom: 12 }}>
+          <input style={inputStyle} placeholder="https://your-site.example" value={betaUrl} onChange={e => setBetaUrl(e.target.value)} required />
+          <select style={inputStyle} value={betaKind} onChange={e => setBetaKind(e.target.value as 'status' | 'change')}>
+            <option value="status">status only</option>
+            <option value="change">+ content changes</option>
+          </select>
+          <input style={inputStyle} placeholder="contact: webhook URL, email, or handle (optional)" value={betaContact} onChange={e => setBetaContact(e.target.value)} />
+        </div>
+        <button type="submit" disabled={betaBusy} className="btn-primary" style={{ opacity: betaBusy ? 0.5 : 1 }}>
+          {betaBusy ? 'REQUESTING…' : 'REQUEST BETA WATCH'}
+        </button>
+        {betaNotice && <span style={{ color: 'var(--amber)', fontSize: 12, marginLeft: 12 }}>{betaNotice}</span>}
+      </form>
 
       <form onSubmit={createWatch} style={{ border: '1px solid var(--border)', background: 'var(--surface)', padding: 16, marginBottom: 32 }}>
         <div style={{ color: 'var(--green-dim)', fontSize: 11, marginBottom: 12 }}>NEW WATCH</div>
@@ -229,6 +277,7 @@ export default function WatchtowerPage() {
               last checked: {watch.lastCheckedAt ? new Date(watch.lastCheckedAt).toLocaleString() : 'never yet'}
               {' · '}next: {watch.enabled ? new Date(watch.nextCheckAt).toLocaleString() : '—'}
               {' · '}last change: {watch.lastChangeAt ? new Date(watch.lastChangeAt).toLocaleString() : '—'}
+              {watch.contact ? <span> · contact: {watch.contact}</span> : null}
               {watch.lastError ? <span style={{ color: 'var(--red)' }}> · {watch.lastError}</span> : null}
             </div>
             {watch.events.length > 0 && (

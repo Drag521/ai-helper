@@ -50,6 +50,7 @@ See [SETUP_GUIDE.md](SETUP_GUIDE.md) for the full Chromebook walkthrough.
 | `GET /api/scripts`, `/api/diagnostics`, `/api/health` | Script listing, `~/ai-helper/` health + repair, health check |
 | `POST /api/agent` | Optional Groq chat endpoint (needs `GROQ_API_KEY`) |
 | `GET/POST /api/watchtower`, `/api/watchtower/:id`, `/:id/check` | Watchtower CRUD + manual check (admin; hub performs the HTTP checks) |
+| `POST /api/watchtower/request` | Public beta watch requests (rate-limited, ≥300s intervals) — form on the Watchtower page |
 
 ### Safety modes
 

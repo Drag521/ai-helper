@@ -172,6 +172,7 @@ allow requests (local/trusted mode) — set it before exposing the hub.
 | `GET/POST /api/watchtower` | admin | List / create watches (`{name, url, kind?, interval_seconds?, alert_url?, enabled?}`) |
 | `GET/PATCH/DELETE /api/watchtower/:id` | admin | Read / update / delete one watch |
 | `POST /api/watchtower/:id/check` | admin | Run one check now → updated watch |
+| `POST /api/watchtower/request` | **public beta** | Request a beta watch `{url, kind?, interval_seconds?, contact?}` — rate-limited (5/IP/hour), capped at 100 beta watches, interval clamped ≥300s, name prefixed `[beta] `, webhook contact used as `alertUrl`, other contacts stored on the record |
 
 Task assignment rule (poll): oldest `queued` task where
 `node_id === null || node_id === me`, **and** every entry of `requires`
