@@ -358,11 +358,25 @@ async function runWatchCheck(id) {
     })
   } finally { watchInFlight.delete(id) }
 }
+const LAN_SCAN_INTERVAL_MS = Math.max(60, Number(process.env.AI_HELPER_LAN_SCAN_SECONDS || 21600)) * 1000
+async function maybeScheduleLanScan() {
+  if (process.env.AI_HELPER_LAN_SCAN_DISABLED === '1') return
+  const nodeId = process.env.AI_HELPER_LAN_NODE_ID || null
+  const data = await readHub()
+  const last = [...data.tasks].reverse().find((t) => t.intent === 'lan_scan' && (!nodeId || t.node_id === nodeId || t.assignedNodeId === nodeId))
+  if (last && Date.now() - Date.parse(last.createdAt) < LAN_SCAN_INTERVAL_MS) return
+  const t = {
+    id: `task_${randomUUID()}`, command: 'intent:lan_scan', intent: 'lan_scan', timeout_seconds: 180,
+    requires: [], node_id: nodeId, status: 'queued', createdAt: new Date().toISOString(),
+    assignedNodeId: null, assignedAt: null, finishedAt: null,
+  }
+  await mutate((d) => { d.tasks.push(t) })
+}
 let watchTimer = null, watchSchedulerRunning = false
 async function runDueWatchChecks() {
   if (watchSchedulerRunning) return
   watchSchedulerRunning = true
-  try { const d = await readWatches(); const now = Date.now(); for (const w of d.watches) { if (w.enabled && Date.parse(w.nextCheckAt) <= now) { try { await runWatchCheck(w.id) } catch (e) { console.error('[watchtower] check failed', w.id, e) } } } } finally { watchSchedulerRunning = false }
+  try { const d = await readWatches(); const now = Date.now(); for (const w of d.watches) { if (w.enabled && Date.parse(w.nextCheckAt) <= now) { try { await runWatchCheck(w.id) } catch (e) { console.error('[watchtower] check failed', w.id, e) } } } try { await maybeScheduleLanScan() } catch (e) { console.error('[watchtower] lan scan scheduling failed', e) } } finally { watchSchedulerRunning = false }
 }
 function startWatchScheduler() {
   if (watchTimer) return

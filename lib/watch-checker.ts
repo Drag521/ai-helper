@@ -12,11 +12,13 @@ import {
   type WatchEventType,
   type WatchRecord,
 } from './watch-store'
+import { createTask, listTasks } from './hub-store'
 
 const CHECK_TIMEOUT_MS = 15_000
 const ALERT_TIMEOUT_MS = 10_000
 const MAX_BODY_BYTES = 1_000_000
 const SCHEDULER_TICK_MS = 15_000
+const LAN_SCAN_INTERVAL_MS = Math.max(60, Number(process.env.AI_HELPER_LAN_SCAN_SECONDS || 21600)) * 1000
 
 interface FetchOutcome {
   statusCode: number | null
@@ -172,6 +174,15 @@ export async function runWatchCheck(id: string): Promise<WatchRecord | null> {
   }
 }
 
+async function maybeScheduleLanScan(): Promise<void> {
+  if (process.env.AI_HELPER_LAN_SCAN_DISABLED === '1') return
+  const nodeId = process.env.AI_HELPER_LAN_NODE_ID || null
+  const tasks = await listTasks(50)
+  const last = tasks.find((t) => t.intent === 'lan_scan' && (!nodeId || t.node_id === nodeId || t.assignedNodeId === nodeId))
+  if (last && Date.now() - Date.parse(last.createdAt) < LAN_SCAN_INTERVAL_MS) return
+  await createTask({ command: '', intent: 'lan_scan', node_id: nodeId, timeout_seconds: 180 })
+}
+
 type SchedulerGlobals = {
   __aiHelperWatchTimer?: ReturnType<typeof setInterval>
   __aiHelperWatchRunning?: boolean
@@ -188,6 +199,11 @@ async function runDueWatches(): Promise<void> {
       } catch (err) {
         console.error('[watchtower] scheduled check failed', watch.id, err)
       }
+    }
+    try {
+      await maybeScheduleLanScan()
+    } catch (err) {
+      console.error('[watchtower] lan scan scheduling failed', err)
     }
   } finally {
     globals.__aiHelperWatchRunning = false

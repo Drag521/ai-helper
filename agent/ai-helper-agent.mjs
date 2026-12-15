@@ -230,6 +230,16 @@ function sanitizeAnnounceText(raw) {
   return clean.slice(0, 200)
 }
 
+function sherpaEngineName() {
+  try {
+    const r = spawnSync('termux-tts-engines', [], { timeout: 3000, encoding: 'utf-8' })
+    const tokens = String(r.stdout ?? '').split(/[\s,]+/).filter(Boolean)
+    return tokens.find((t) => /sherpa/i.test(t) && /^[A-Za-z0-9._-]+$/.test(t)) ?? null
+  } catch {
+    return null
+  }
+}
+
 function resolveIntent(task) {
   const params = task.params ?? {}
   switch (task.intent) {
@@ -247,7 +257,9 @@ function resolveIntent(task) {
       const text = sanitizeAnnounceText(params.text)
       if (!text) return { ok: false, reason: 'announce intent requires params.text' }
       const quoted = "'" + text.replace(/'/g, "'\\''") + "'"
-      return { ok: true, command: `termux-tts-speak ${quoted}`, needs: 'termux-tts-speak' }
+      const engine = sherpaEngineName()
+      const command = engine ? `termux-tts-speak -e ${engine} ${quoted}` : `termux-tts-speak ${quoted}`
+      return { ok: true, command, needs: 'termux-tts-speak' }
     }
     default:
       return { ok: false, reason: `Unknown intent: ${task.intent}` }
