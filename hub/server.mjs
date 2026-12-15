@@ -473,14 +473,30 @@ async function handle(req, res) {
   if (route === 'POST /api/tasks') {
     requireAdmin(req)
     const body = await readBody(req)
-    if (typeof body?.command !== 'string' || !body.command.trim()) throw httpError(400, 'command required')
-    if (body.command.length > 4000) throw httpError(400, 'command too long')
+    const intent = typeof body?.intent === 'string' && /^[a-z][a-z_]*$/.test(body.intent) && body.intent.length <= 40 ? body.intent : undefined
+    if (body?.intent !== undefined && !intent) throw httpError(400, 'intent must match ^[a-z][a-z_]*$ (max 40 chars)')
+    let intentParams
+    if (body?.params !== undefined) {
+      if (typeof body.params !== 'object' || body.params === null || Array.isArray(body.params)) throw httpError(400, 'params must be an object of strings')
+      const entries = Object.entries(body.params)
+      if (entries.length > 8) throw httpError(400, 'params allows at most 8 entries')
+      intentParams = {}
+      for (const [key, value] of entries) {
+        if (!/^[a-z_]+$/.test(key) || typeof value !== 'string' || value.length > 500) throw httpError(400, 'params keys must match ^[a-z_]+$ and values be strings <= 500 chars')
+        intentParams[key] = value
+      }
+    }
+    if (!intent && (typeof body?.command !== 'string' || !body.command.trim())) throw httpError(400, 'command or intent required')
+    if (typeof body?.command === 'string' && body.command.length > 4000) throw httpError(400, 'command too long')
     const requires = Array.isArray(body.requires) ? body.requires.filter((c) => typeof c === 'string' && /^[A-Za-z0-9._-]+$/.test(c)) : []
     const nodeId = typeof body.node_id === 'string' && body.node_id ? body.node_id : null
     if (nodeId) { const d = await readHub(); if (!d.nodes.some((n) => n.id === nodeId)) throw httpError(404, 'Node not found: ' + nodeId) }
     const timeout = typeof body.timeout_seconds === 'number' ? Math.min(600, Math.max(1, Math.floor(body.timeout_seconds))) : 30
     const t = {
-      id: `task_${randomUUID()}`, command: body.command.trim(), timeout_seconds: timeout,
+      id: `task_${randomUUID()}`, command: intent ? `intent:${intent}` : body.command.trim(),
+      ...(intent ? { intent } : {}),
+      ...(intentParams && Object.keys(intentParams).length > 0 ? { params: intentParams } : {}),
+      timeout_seconds: timeout,
       ...(typeof body.step_id === 'string' ? { step_id: body.step_id } : {}),
       ...(typeof body.project_id === 'string' ? { project_id: body.project_id } : {}),
       requires, node_id: nodeId, status: 'queued', createdAt: new Date().toISOString(),

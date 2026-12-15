@@ -220,10 +220,57 @@ function runShellCommand(command, timeoutSeconds) {
   })
 }
 
+// Intent lite: named goals resolved locally on this node. Each intent maps
+// to a fixed command template; announce text is sanitized + shell-quoted.
+function sanitizeAnnounceText(raw) {
+  const clean = String(raw ?? '').replace(/[^A-Za-z0-9 ,.!?'\-]/g, ' ').replace(/\s+/g, ' ').trim()
+  return clean.slice(0, 200)
+}
+
+function resolveIntent(task) {
+  const params = task.params ?? {}
+  switch (task.intent) {
+    case 'battery_status':
+      return { ok: true, command: 'termux-battery-info', needs: 'termux-battery-info' }
+    case 'storage_report':
+      return { ok: true, command: 'df -h', needs: 'df' }
+    case 'announce': {
+      const text = sanitizeAnnounceText(params.text)
+      if (!text) return { ok: false, reason: 'announce intent requires params.text' }
+      const quoted = "'" + text.replace(/'/g, "'\\''") + "'"
+      return { ok: true, command: `termux-tts-speak ${quoted}`, needs: 'termux-tts-speak' }
+    }
+    default:
+      return { ok: false, reason: `Unknown intent: ${task.intent}` }
+  }
+}
+
 async function executeTask(task) {
   const started = Date.now()
   const mode = process.env.AI_HELPER_MODE === 'A' ? 'A' : 'B'
-  const check = isAllowed(task.command, mode)
+
+  let command = task.command
+  if (task.intent) {
+    const resolved = resolveIntent(task)
+    if (!resolved.ok) {
+      log(`unsupported intent ${task.id}: ${resolved.reason}`)
+      return {
+        id: task.id, status: 'fail', exit_code: 501,
+        stdout: '', stderr: `unsupported: ${resolved.reason}`, duration_ms: Date.now() - started,
+      }
+    }
+    if (!commandExists(resolved.needs)) {
+      const reason = `intent ${task.intent} unsupported on this node: ${resolved.needs} not available`
+      log(reason)
+      return {
+        id: task.id, status: 'fail', exit_code: 501,
+        stdout: '', stderr: `unsupported: ${reason}`, duration_ms: Date.now() - started,
+      }
+    }
+    command = resolved.command
+  }
+
+  const check = isAllowed(command, mode)
   if (!check.ok) {
     log(`blocked task ${task.id}: ${check.reason}`)
     return {
@@ -231,8 +278,8 @@ async function executeTask(task) {
       stdout: '', stderr: check.reason, duration_ms: Date.now() - started,
     }
   }
-  log(`running task ${task.id}: ${task.command.slice(0, 120)}`)
-  const r = await runShellCommand(task.command, task.timeout_seconds ?? 30)
+  log(`running task ${task.id}: ${command.slice(0, 120)}`)
+  const r = await runShellCommand(command, task.timeout_seconds ?? 30)
   const duration = Date.now() - started
   log(`task ${task.id} finished exit=${r.exit_code} in ${duration}ms`)
   return {

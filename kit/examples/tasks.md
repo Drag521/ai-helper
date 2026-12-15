@@ -4,6 +4,25 @@ All examples assume the hub is at `http://127.0.0.1:13000` (change to your
 hub's Tailscale/LAN address when nodes are on other devices). Commands must
 pass the node's local allowlist — everything below does.
 
+## Intent tasks (goal-based — the agent translates locally)
+
+Instead of a raw command, send an `intent`. The node resolves it to its own
+local command, and honestly reports `unsupported` if it can't do it:
+
+```bash
+# Battery status (Android: termux-battery-info; needs Termux:API app)
+curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+  -d '{"intent":"battery_status"}'
+
+# Storage report (df -h everywhere)
+curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+  -d '{"intent":"storage_report"}'
+
+# Make the phone speak (needs Termux:API + termux-tts-speak)
+curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+  -d '{"intent":"announce","params":{"text":"Task complete"}}'
+```
+
 ## Queue a task (any node that can run `sh`)
 
 ```bash

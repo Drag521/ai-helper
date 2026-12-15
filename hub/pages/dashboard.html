@@ -46,6 +46,12 @@
     <label class="label">Requires (comma list)</label>
     <input type="text" id="taskRequires" class="input" placeholder="e.g. sh, adb">
     <button class="btn" onclick="queueTask()">Queue Task</button>
+    <div style="margin-top:12px">
+      <div class="label">Intent tricks (agent resolves locally)</div>
+      <button class="btn secondary" onclick="queueIntent('battery_status')">🔋 Battery status</button>
+      <button class="btn secondary" onclick="queueIntent('storage_report')">💾 Storage report</button>
+      <button class="btn secondary" onclick="queueIntent('announce')">🔊 Announce</button>
+    </div>
     <div id="taskResult" class="status" style="margin-top:10px;"></div>
   </div>
   <div class="card section">
@@ -79,6 +85,19 @@
   </footer>
 </div>
 <script>
+async function queueIntent(intent) {
+  const out = document.getElementById('taskResult')
+  let params = {}
+  if (intent === 'announce') {
+    const text = prompt('What should the phone say?')
+    if (!text) return
+    params = { text }
+  }
+  const res = await fetch('/api/tasks', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ intent, params }) })
+  const json = await res.json().catch(() => ({}))
+  out.textContent = json.task ? 'Intent queued: ' + json.task.id : (json.error || 'Error')
+}
+
 async function queueTask() {
   const cmd = document.getElementById('taskCmd').value.trim()
   const timeout = document.getElementById('taskTimeout').value || 30

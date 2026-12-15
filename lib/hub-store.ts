@@ -38,6 +38,9 @@ export interface TaskResult {
 export interface TaskRecord {
   id: string
   command: string
+  /** Intent name when this task is intent-based (agent resolves locally). */
+  intent?: string
+  params?: Record<string, string>
   timeout_seconds: number
   step_id?: string
   project_id?: string
@@ -168,6 +171,8 @@ export async function getNodeById(nodeId: string): Promise<NodeRecord | null> {
 
 export interface CreateTaskInput {
   command: string
+  intent?: string
+  params?: Record<string, string>
   timeout_seconds?: number
   step_id?: string
   project_id?: string
@@ -178,7 +183,9 @@ export interface CreateTaskInput {
 export async function createTask(input: CreateTaskInput): Promise<TaskRecord> {
   const task: TaskRecord = {
     id: `task_${randomUUID()}`,
-    command: input.command,
+    command: input.intent ? `intent:${input.intent}` : input.command,
+    ...(input.intent ? { intent: input.intent } : {}),
+    ...(input.params && Object.keys(input.params).length > 0 ? { params: input.params } : {}),
     timeout_seconds: input.timeout_seconds ?? 30,
     ...(input.step_id ? { step_id: input.step_id } : {}),
     ...(input.project_id ? { project_id: input.project_id } : {}),

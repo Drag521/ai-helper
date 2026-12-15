@@ -228,6 +228,9 @@ untrusted users.
   execute + report; Nodes UI.
 - [x] **Phase 2.5** — Watchtower: hub-side scheduled status/content checks
   with transition-only webhook alerts; Next + micro-hub; Watchtower UI.
+- [x] **Phase 3 lite** — Intent tasks: `{intent, params}` on tasks; the agent
+  resolves locally (`battery_status`, `storage_report`, `announce{text}`) and
+  reports `unsupported` (exit 501) when the underlying command is missing.
 - [ ] **Phase 3** — Intents: replace raw command strings with capability-
   tagged operations (`check_disk`, `adb_devices`, …) mapped per-platform in
   the agent (`lib/projects.ts` plans become intent lists). Node picks the
