@@ -29,7 +29,7 @@ import { fileURLToPath } from 'url'
 export const DETECTED_COMMANDS = [
   'bash', 'sh', 'adb', 'systemctl', 'journalctl', 'apt-get', 'apt',
   'brew', 'docker', 'git', 'node', 'pnpm', 'npm', 'curl', 'wget', 'python3',
-  'termux-battery-info', 'termux-tts-speak', 'termux-location',
+  'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
 ]
 
 // Same philosophy as the hub's /api/run-step allowlist. The node enforces
@@ -52,7 +52,7 @@ const ALLOWLIST_PREFIXES = [
   'find ~/ai-helper/',
   'git', 'docker', 'python3',
   'pkg install', 'pkg update',
-  'termux-battery-info', 'termux-tts-speak', 'termux-location',
+  'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
 ]
 
 const DESTRUCTIVE_PREFIXES = [
@@ -230,8 +230,10 @@ function sanitizeAnnounceText(raw) {
 function resolveIntent(task) {
   const params = task.params ?? {}
   switch (task.intent) {
-    case 'battery_status':
-      return { ok: true, command: 'termux-battery-info', needs: 'termux-battery-info' }
+    case 'battery_status': {
+      const batteryCmd = commandExists('termux-battery-status') ? 'termux-battery-status' : 'termux-battery-info'
+      return { ok: true, command: batteryCmd, needs: batteryCmd }
+    }
     case 'storage_report':
       return { ok: true, command: 'df -h', needs: 'df' }
     case 'announce': {
