@@ -149,7 +149,7 @@ export async function buildDigest() {
   }
   if (newEvents.length > 0) factsLine += ' · new: ' + short(newEvents.slice(0, 3).join(', '), 70)
 
-  const links = 'Kit $12: ' + KIT_URL + ' · ' + WRITEUP_URL + ' #Termux #SelfHosted'
+  const links = 'Kit $19: ' + KIT_URL + ' · ' + WRITEUP_URL + ' #Termux #SelfHosted'
   let head = opener + ': ' + factsLine + '\n' + tip
   if (head.length + links.length + 1 > 300) head = opener + ': ' + factsLine
   if (head.length + links.length + 1 > 300) head = head.slice(0, 300 - links.length - 4) + '…'

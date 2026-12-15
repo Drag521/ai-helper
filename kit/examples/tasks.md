@@ -1,6 +1,6 @@
 # Task cookbook
 
-All examples assume the hub is at `http://127.0.0.1:13000` (change to your
+All examples assume the hub is at `http://127.0.0.1:13002` (change to your
 hub's Tailscale/LAN address when nodes are on other devices). Commands must
 pass the node's local allowlist — everything below does.
 
@@ -11,22 +11,22 @@ local command, and honestly reports `unsupported` if it can't do it:
 
 ```bash
 # Battery status (Android: termux-battery-info; needs Termux:API app)
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"intent":"battery_status"}'
 
 # Storage report (df -h everywhere)
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"intent":"storage_report"}'
 
 # Make the phone speak (needs Termux:API + termux-tts-speak)
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"intent":"announce","params":{"text":"Task complete"}}'
 ```
 
 ## Queue a task (any node that can run `sh`)
 
 ```bash
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"echo hello from the hub","requires":["sh"]}'
 ```
 
@@ -34,18 +34,18 @@ curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
 
 ```bash
 # Date + uptime
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"date"}'
 
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"uname -a"}'
 
 # Storage
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"df -h"}'
 
 # Memory (Android/Linux)
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"cat /proc/meminfo | head -5"}'
 ```
 
@@ -55,11 +55,11 @@ Install **Termux:API** from F-Droid alongside Termux, grant permissions, then:
 
 ```bash
 # Battery report as a task result
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"termux-battery-info","requires":["termux-battery-info"]}'
 
 # Make the phone speak when a task completes (requirement: termux-tts-speak advertises)
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"termux-tts-speak Task complete","requires":["termux-tts-speak"]}'
 ```
 
@@ -70,7 +70,7 @@ If no such node is online, the task stays `queued` — it never runs on the
 wrong machine.
 
 ```bash
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"adb devices","requires":["adb"]}'
 ```
 
@@ -79,20 +79,20 @@ curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
 First list nodes and copy an `id`:
 
 ```bash
-curl -s localhost:13000/api/nodes
+curl -s localhost:13002/api/nodes
 ```
 
 Then direct the task:
 
 ```bash
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"date","node_id":"node_REPLACE_WITH_ID"}'
 ```
 
 ## Check results
 
 ```bash
-curl -s localhost:13000/api/tasks        # newest first; look for status + result.stdout
+curl -s localhost:13002/api/tasks        # newest first; look for status + result.stdout
 ```
 
 ## With an admin token set
@@ -101,7 +101,7 @@ If the hub was started with `AI_HELPER_HUB_TOKEN`, add the header to every
 admin call (`POST /api/tasks`, `GET /api/nodes`, `GET /api/tasks`):
 
 ```bash
-curl -s localhost:13000/api/tasks -H 'x-hub-token: YOUR_TOKEN'
+curl -s localhost:13002/api/tasks -H 'x-hub-token: YOUR_TOKEN'
 ```
 
 Nodes never need the admin token — they use their own per-node token.
