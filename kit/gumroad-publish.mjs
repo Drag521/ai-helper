@@ -31,7 +31,7 @@ import { fileURLToPath } from 'url'
 const API = 'https://api.gumroad.com/v2'
 const NAME = 'Pocket Server Kit — Turn an Android Phone into a 24/7 Automation Hub'
 const PERMALINK = 'pocket-server-kit'
-const PRICE_CENTS_DEFAULT = 1900
+const PRICE_CENTS_DEFAULT = 1200
 const SUMMARY = 'Turn that spare Android phone in a drawer into a tiny always-on automation server. No root, no cloud bill, no subscription — a hub + roaming agent that run real tasks on your devices, in about 10 minutes of setup.'
 const RECEIPT = 'Thanks for grabbing Pocket Server Kit. Start with README.md, then docs/TERMUX.md. Questions: message the seller on Gumroad.'
 const TAGS = ['termux', 'android', 'self-hosted', 'home-lab', 'automation', 'no-root', 'raspberry pi']

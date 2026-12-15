@@ -21,7 +21,7 @@ import { fileURLToPath } from 'url'
 const API = 'https://api.gumroad.com/v2'
 const NAME = 'Skull Series — Digital Print Pack (3 Prints)'
 const PERMALINK = 'skull-print-pack'
-const PRICE_CENTS_DEFAULT = 1900
+const PRICE_CENTS_DEFAULT = 1200
 const SUMMARY = 'Three original skull artworks as high-resolution digital prints: Skull with Axe, Electric Skull, and Vegvisir Skull. Print at home or a local shop — personal use license included.'
 const RECEIPT = 'Thanks for buying the Skull Series pack. Print tips and sizes are in LICENSE.txt in the download. Commercial use needs a separate license — message the seller.'
 const TAGS = ['skull art', 'dark art', 'digital print', 'printable wall art', 'gothic', 'horror art']

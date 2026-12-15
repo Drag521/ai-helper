@@ -24,7 +24,7 @@ import { fileURLToPath } from 'url'
 import { realpathSync } from 'fs'
 
 const HUB_URL = (process.env.HUB_URL || 'http://127.0.0.1:13002').replace(/\/$/, '')
-const WRITEUP_URL = 'https://telegra.ph/I-turned-a-spare-Android-phone-into-a-247-automation-server-no-root-no-cloud-bill-12-14'
+const WRITEUP_URL = 'https://telegra.ph/Pocket-Server-12-15'
 const KIT_URL = 'https://kctwave.gumroad.com/l/pocket-server-kit'
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -142,18 +142,16 @@ export async function buildDigest() {
   }
 
   let factsLine = 'hub ' + (hubUp ? 'ONLINE' : 'DOWN') + ' · nodes ' + online + '/' + nodes.length + ' · tasks ' + okTasks + '/' + doneTasks.length + ' ok · watches ' + (watches.length - down) + '/' + watches.length + ' up'
-  if (lastTask?.result?.stdout && lastTask.status === 'success') {
-    factsLine += ' · last output "' + short(lastTask.result.stdout, 60) + '"'
-  } else if (lastTask) {
-    factsLine += ' · last task ' + lastTask.status.toUpperCase() + ' "' + short(lastTask.command, 40) + '"'
-  }
-  if (newEvents.length > 0) factsLine += ' · new: ' + short(newEvents.slice(0, 3).join(', '), 70)
+  if (newEvents.length > 0) factsLine += ' · new: ' + short(newEvents[0], 50)
 
-  const links = 'Kit $19: ' + KIT_URL + ' · ' + WRITEUP_URL + ' #Termux #SelfHosted'
-  let head = opener + ': ' + factsLine + '\n' + tip
-  if (head.length + links.length + 1 > 300) head = opener + ': ' + factsLine
-  if (head.length + links.length + 1 > 300) head = head.slice(0, 300 - links.length - 4) + '…'
-  const text = head + '\n' + links
+  const kitLine = 'Kit $12: ' + KIT_URL + ' #Termux #SelfHosted'
+  const storyLine = 'Story: ' + WRITEUP_URL
+  const showStory = daySeed % 2 === 1
+  let text = opener + ': ' + factsLine + '\n' + kitLine
+  if (showStory) text += '\n' + storyLine
+  const withTip = opener + ': ' + factsLine + '\n' + tip + '\n' + kitLine + (showStory ? '\n' + storyLine : '')
+  if (withTip.length <= 300) text = withTip
+  if (text.length > 300) text = text.slice(0, 297) + '…'
 
   const hoursSince = lastPostAt > 0 ? (Date.now() - lastPostAt) / 3600000 : Infinity
   const changed = state.signature !== signature
