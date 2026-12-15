@@ -21,7 +21,8 @@
 import http from 'http'
 import https from 'https'
 import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync } from 'fs'
-import { homedir, hostname, release } from 'os'
+import { homedir, hostname, release, networkInterfaces } from 'os'
+import { reverse as dnsReverse } from 'dns/promises'
 import path from 'path'
 import { spawn, spawnSync } from 'child_process'
 import { fileURLToPath } from 'url'
@@ -30,6 +31,7 @@ export const DETECTED_COMMANDS = [
   'bash', 'sh', 'adb', 'systemctl', 'journalctl', 'apt-get', 'apt',
   'brew', 'docker', 'git', 'node', 'pnpm', 'npm', 'curl', 'wget', 'python3',
   'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
+  'ping', 'termux-wifi-connectioninfo',
 ]
 
 // Same philosophy as the hub's /api/run-step allowlist. The node enforces
@@ -53,6 +55,7 @@ const ALLOWLIST_PREFIXES = [
   'git', 'docker', 'python3',
   'pkg install', 'pkg update',
   'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
+  'ping', 'termux-wifi-connectioninfo',
 ]
 
 const DESTRUCTIVE_PREFIXES = [
@@ -236,6 +239,10 @@ function resolveIntent(task) {
     }
     case 'storage_report':
       return { ok: true, command: 'df -h', needs: 'df' }
+    case 'wifi_status':
+      return { ok: true, command: 'termux-wifi-connectioninfo', needs: 'termux-wifi-connectioninfo' }
+    case 'lan_scan':
+      return { ok: true, internal: 'lan_scan', needs: 'ping' }
     case 'announce': {
       const text = sanitizeAnnounceText(params.text)
       if (!text) return { ok: false, reason: 'announce intent requires params.text' }
@@ -244,6 +251,106 @@ function resolveIntent(task) {
     }
     default:
       return { ok: false, reason: `Unknown intent: ${task.intent}` }
+  }
+}
+
+function lanBaselinePath() {
+  return process.env.AI_HELPER_LAN_BASELINE || path.join(homedir(), '.ai-helper-lan-baseline.json')
+}
+
+function loadLanBaseline() {
+  try {
+    const parsed = JSON.parse(readFileSync(lanBaselinePath(), 'utf-8'))
+    return Array.isArray(parsed.ips) ? parsed.ips : []
+  } catch {
+    return []
+  }
+}
+
+function saveLanBaseline(ips) {
+  try {
+    writeFileSync(lanBaselinePath(), JSON.stringify({ ips, updatedAt: new Date().toISOString() }, null, 2), { mode: 0o600 })
+  } catch { /* best effort */ }
+}
+
+function readArpTable() {
+  const map = new Map()
+  try {
+    for (const line of readFileSync('/proc/net/arp', 'utf-8').trim().split('\n').slice(1)) {
+      const parts = line.trim().split(/\s+/)
+      if (parts.length >= 4 && parts[0]) map.set(parts[0], parts[3])
+    }
+  } catch { /* not available everywhere */ }
+  return map
+}
+
+function pingOnce(ip) {
+  return new Promise((resolve) => {
+    const args = process.platform === 'win32' ? ['-n', '1', '-w', '1000', ip] : ['-c', '1', '-W', '1', ip]
+    const child = spawn('ping', args, { stdio: 'ignore' })
+    const timer = setTimeout(() => { child.kill('SIGKILL'); resolve(false) }, 2500)
+    child.on('error', () => { clearTimeout(timer); resolve(false) })
+    child.on('close', (code) => { clearTimeout(timer); resolve(code === 0) })
+  })
+}
+
+async function runLanScan(task, started) {
+  const nets = networkInterfaces()
+  let ownIp = null
+  for (const [name, addrs] of Object.entries(nets)) {
+    const preferred = /^(wlan|eth|en)/i.test(name)
+    for (const addr of addrs ?? []) {
+      if (addr.family === 'IPv4' && !addr.internal) {
+        ownIp = addr.address
+        if (preferred) break
+      }
+    }
+    if (ownIp && preferred) break
+  }
+  if (!ownIp) {
+    return {
+      id: task.id, status: 'fail', exit_code: 501,
+      stdout: '', stderr: 'unsupported: no IPv4 interface found on this node', duration_ms: Date.now() - started,
+    }
+  }
+  const parts = ownIp.split('.')
+  const prefix = parts.slice(0, 3).join('.')
+  const ownSuffix = Number(parts[3])
+  const hosts = []
+  for (let i = 1; i <= 254; i++) {
+    if (i !== ownSuffix) hosts.push(prefix + '.' + i)
+  }
+  const responsive = []
+  for (let i = 0; i < hosts.length; i += 32) {
+    const batch = hosts.slice(i, i + 32)
+    const results = await Promise.all(batch.map(async (ip) => ((await pingOnce(ip)) ? ip : null)))
+    for (const ip of results) if (ip) responsive.push(ip)
+  }
+  const arp = readArpTable()
+  const devices = await Promise.all(responsive.map(async (ip) => {
+    let name = null
+    try {
+      const names = await Promise.race([
+        dnsReverse(ip),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 600)),
+      ])
+      name = names?.[0] ?? null
+    } catch { /* no PTR */ }
+    return { ip, mac: arp.get(ip) ?? null, name }
+  }))
+
+  const previous = loadLanBaseline()
+  const isBaseline = previous.length === 0
+  const newDevices = isBaseline ? [] : responsive.filter((ip) => !previous.includes(ip))
+  saveLanBaseline(responsive)
+
+  let firstLine = `LAN scan ${prefix}.0/24: ${responsive.length} device(s) up.`
+  firstLine += isBaseline ? ' Baseline saved.' : ` New: ${newDevices.length > 0 ? newDevices.join(', ') : 'none'}.`
+  const stdout = [firstLine, ...devices.map((d) => `${d.ip}${d.mac ? ' ' + d.mac : ''}${d.name ? ' ' + d.name : ''}`)].join('\n')
+  log(`lan_scan ${task.id}: ${firstLine}`)
+  return {
+    id: task.id, status: 'success', exit_code: 0,
+    stdout, stderr: '', duration_ms: Date.now() - started,
   }
 }
 
@@ -268,6 +375,9 @@ async function executeTask(task) {
         id: task.id, status: 'fail', exit_code: 501,
         stdout: '', stderr: `unsupported: ${reason}`, duration_ms: Date.now() - started,
       }
+    }
+    if (resolved.internal === 'lan_scan') {
+      return runLanScan(task, started)
     }
     command = resolved.command
   }

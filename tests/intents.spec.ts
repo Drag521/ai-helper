@@ -70,3 +70,47 @@ test('intent task lifecycle: create by intent, claim, report', async ({ request 
   expect(done.intent).toBe('battery_status')
   expect(done.result.stdout).toContain('87')
 })
+
+test('wifi_status intent lifecycle', async ({ request }) => {
+  const name = `ci-wifi-${stamp}`
+  const reg = await request.post('/api/nodes', { data: { name } })
+  expect(reg.status()).toBe(201)
+  const regBody = await reg.json()
+  const auth = { Authorization: `Bearer ${regBody.token}` }
+
+  const hb = await request.post('/api/nodes/heartbeat', {
+    headers: auth,
+    data: {
+      capabilities: {
+        platform: 'android', arch: 'arm64', osRelease: 'ci', hostname: 'ci-phone',
+        nodeVersion: 'v24', shell: '/system/bin/sh',
+        commands: ['sh', 'ping', 'termux-wifi-connectioninfo'],
+      },
+    },
+  })
+  expect(hb.status()).toBe(200)
+
+  const created = await request.post('/api/tasks', {
+    data: { intent: 'wifi_status', node_id: regBody.node.id },
+  })
+  expect(created.status()).toBe(201)
+  const { task } = await created.json()
+  expect(task.intent).toBe('wifi_status')
+
+  const poll = await request.get('/api/nodes/tasks', { headers: auth })
+  const claimed = (await poll.json()).task
+  expect(claimed?.id).toBe(task.id)
+
+  const reported = await request.post('/api/nodes/tasks/result', {
+    headers: auth,
+    data: {
+      id: task.id,
+      status: 'success',
+      exit_code: 0,
+      stdout: '{"ssid":"HomeWiFi","signal_strength":-42}',
+      stderr: '',
+      duration_ms: 18,
+    },
+  })
+  expect(reported.status()).toBe(200)
+})

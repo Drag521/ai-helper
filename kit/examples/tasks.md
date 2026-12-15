@@ -23,6 +23,23 @@ curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"intent":"announce","params":{"text":"Task complete"}}'
 ```
 
+## LAN watchdog (your own network — no root needed)
+
+The agent can scan its own subnet and remember which devices were there:
+
+```bash
+# Wi-Fi connection info (needs Termux:API app + termux-api package)
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
+  -d '{"intent":"wifi_status"}'
+
+# Scan the local subnet: first run saves a baseline, later runs flag NEW devices
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
+  -d '{"intent":"lan_scan","timeout_seconds":120}'
+```
+
+Only ever scan networks you own or operate. The baseline lives in
+`~/.ai-helper-lan-baseline.json` on the node — delete it to re-baseline.
+
 ## Queue a task (any node that can run `sh`)
 
 ```bash
