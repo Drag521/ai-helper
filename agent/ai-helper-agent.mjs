@@ -1,81 +1,40 @@
 #!/usr/bin/env node
+import { spawn } from 'child_process'
 // AI Helper — roaming node agent (zero dependencies, Node >= 18).
-//
-// The agent runs on a device (Chromebook, Pi, server, Windows/WSL...),
-// advertises what that device can do, then polls the hub for tasks,
-// executes them locally under the same safety rules as the hub's
-// /api/run-step, and reports results back.
-//
-// Usage:
-//   node agent/ai-helper-agent.mjs --hub http://localhost:13000 --name my-laptop
-//   node agent/ai-helper-agent.mjs --capabilities   # print detected capabilities, exit
-//   node agent/ai-helper-agent.mjs --check          # one heartbeat against the hub, exit
-//   node agent/ai-helper-agent.mjs --help
-//
-// Env: AI_HELPER_HUB_URL, AI_HELPER_NODE_TOKEN, AI_HELPER_NODE_NAME,
-//      AI_HELPER_AGENT_CONFIG (default ~/.ai-helper-agent.json),
-//      AI_HELPER_MODE=A|B (default B = block destructive commands),
-//      AI_HELPER_SHELL (force a specific shell path).
-//
-// See ARCHITECTURE.md for the full design.
-import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync } from 'fs'
-import { homedir, hostname, release } from 'os'
+// Uses http module (not fetch) because fetch doesn't work with http://localhost on Android Node.
+import http from 'http'
+import { existsSync, readFileSync, writeFileSync, chmodSync } from 'fs'
+import { homedir } from 'os'
 import path from 'path'
-import { spawn, spawnSync } from 'child_process'
-import { fileURLToPath } from 'url'
+import { spawnSync } from 'child_process'
 
 export const DETECTED_COMMANDS = [
   'bash', 'sh', 'adb', 'systemctl', 'journalctl', 'apt-get', 'apt',
   'brew', 'docker', 'git', 'node', 'pnpm', 'npm', 'curl', 'wget', 'python3',
-  'termux-battery-info', 'termux-tts-speak', 'termux-location',
-]
-
-// Same philosophy as the hub's /api/run-step allowlist. The node enforces
-// this locally — a hub task can never escalate a node into Mode A.
-const ALLOWLIST_PREFIXES = [
-  'uname', 'whoami', 'hostname', 'date', 'uptime',
-  'df', 'free', 'top', 'ps',
-  'ping', 'curl', 'wget',
-  'ls', 'cat', 'tail', 'head', 'wc',
-  'test', 'echo',
-  'apt-get update', 'apt list', 'apt-get install',
-  'systemctl', 'journalctl',
-  'adb',
-  'bash ~/ai-helper/', 'bash /home/',
-  'rm -rf ~/ai-helper/tmp/',
-  'mkdir -p ~/ai-helper/',
-  'touch ~/ai-helper/',
-  'which',
-  'pgrep', 'kill',
-  'find ~/ai-helper/',
-  'git', 'docker', 'python3',
-  'pkg install', 'pkg update',
-  'termux-battery-info', 'termux-tts-speak', 'termux-location',
-]
-
-const DESTRUCTIVE_PREFIXES = [
-  'rm -rf /',
-  'rm -rf /home',
-  'apt-get remove',
-  'apt-get purge',
-  'apt-get autoremove',
-  'dd ',
-  'mkfs',
-  'fdisk',
-  'parted',
-  'shred',
 ]
 
 export function isAllowed(command, mode) {
   const cmd = command.trim()
+  const DESTRUCTIVE_PREFIXES = [
+    'rm -rf /', 'rm -rf /home', 'apt-get remove', 'apt-get purge',
+    'apt-get autoremove', 'dd ', 'mkfs', 'fdisk', 'parted', 'shred',
+  ]
   for (const prefix of DESTRUCTIVE_PREFIXES) {
     if (cmd.startsWith(prefix) && mode === 'B') {
-      return { ok: false, reason: `BLOCKED: destructive command requires Mode A on this node. Command: ${prefix}...` }
+      return { ok: false, reason: 'BLOCKED: destructive command requires Mode A on this node.' }
     }
   }
+  const ALLOWLIST_PREFIXES = [
+    'uname', 'whoami', 'hostname', 'date', 'uptime', 'df', 'free', 'top', 'ps',
+    'ping', 'curl', 'wget', 'ls', 'cat', 'tail', 'head', 'wc', 'test', 'echo',
+    'apt-get update', 'apt list', 'apt-get install', 'systemctl', 'journalctl',
+    'adb', 'bash ~/ai-helper/', 'bash /home/', 'rm -rf ~/ai-helper/tmp/',
+    'mkdir -p ~/ai-helper/', 'touch ~/ai-helper/', 'which', 'pgrep', 'kill',
+    'find ~/ai-helper/', 'git', 'docker', 'python3',
+  ]
   for (const raw of ALLOWLIST_PREFIXES) {
     const p = raw.trim()
-    if (cmd === p || cmd.startsWith(`${p} `) || cmd.startsWith(`${p}\n`) || cmd.startsWith(raw)) {
+    if (cmd === p || cmd.startsWith(p + ' ') || cmd.startsWith(p + '\n')) {
       return { ok: true }
     }
   }
@@ -87,7 +46,6 @@ function commandExists(name) {
     const r = spawnSync('where', [name], { timeout: 3000, encoding: 'utf-8' })
     return r.status === 0
   }
-  // Binary found => not ENOENT, even if `--version` exits non-zero (dash, etc.)
   const r = spawnSync(name, ['--version'], { timeout: 3000, encoding: 'utf-8' })
   if (r.error) return r.error.code !== 'ENOENT'
   return true
@@ -121,41 +79,47 @@ export function detectCapabilities() {
   }
 }
 
-// ── Config (~/.ai-helper-agent.json, mode 0600) ──────────────────
 function configPath() {
   return process.env.AI_HELPER_AGENT_CONFIG || path.join(homedir(), '.ai-helper-agent.json')
 }
 
 function loadConfig() {
-  try {
-    return JSON.parse(readFileSync(configPath(), 'utf-8'))
-  } catch {
-    return {}
-  }
+  try { return JSON.parse(readFileSync(configPath(), 'utf-8')) } catch { return {} }
 }
-
 function saveConfig(cfg) {
   const file = configPath()
   writeFileSync(file, JSON.stringify(cfg, null, 2), { mode: 0o600 })
-  try { chmodSync(file, 0o600) } catch { /* Windows: ignore */ }
+  try { chmodSync(file, 0o600) } catch {}
 }
 
-// ── Hub client ────────────────────────────────────────────────────
 let hubUrl = ''
 let nodeToken = ''
 
-async function hubRequest(method, urlPath, body) {
-  const res = await fetch(`${hubUrl}${urlPath}`, {
-    method,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(nodeToken ? { Authorization: `Bearer ${nodeToken}` } : {}),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
+async function httpRequest(method, urlPath, body) {
+  return new Promise((resolve, reject) => {
+    const u = new URL(hubUrl)
+    const req = http.request({
+      hostname: u.hostname,
+      port: u.port,
+      path: urlPath,
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(nodeToken ? { Authorization: 'Bearer ' + nodeToken } : {}),
+      },
+    }, (res) => {
+      let data = ''
+      res.on('data', c => data += c)
+      res.on('end', () => {
+        let json = null
+        try { json = JSON.parse(data) } catch {}
+        resolve({ status: res.statusCode, json })
+      })
+    })
+    req.on('error', reject)
+    if (body) req.write(JSON.stringify(body))
+    req.end()
   })
-  let json = null
-  try { json = await res.json() } catch { /* empty body */ }
-  return { status: res.status, json }
 }
 
 function log(...args) {
@@ -166,9 +130,9 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms))
 }
 
-// ── Task execution ────────────────────────────────────────────────
-function runShellCommand(command, timeoutSeconds) {
+async function runShellCommand(command, timeoutSeconds) {
   return new Promise((resolve) => {
+
     const shell = resolveShellPath()
     const args = process.platform === 'win32'
       ? (shell.toLowerCase().includes('cmd') ? ['/c', command] : ['-Command', command])
@@ -177,8 +141,7 @@ function runShellCommand(command, timeoutSeconds) {
       env: { ...process.env, HOME: homedir() },
       cwd: homedir(),
     })
-    let stdout = ''
-    let stderr = ''
+    let stdout = '', stderr = ''
     const cap = 1024 * 1024
     child.stdout.on('data', (d) => { if (stdout.length < cap) stdout += d.toString() })
     child.stderr.on('data', (d) => { if (stderr.length < cap) stderr += d.toString() })
@@ -203,13 +166,10 @@ async function executeTask(task) {
   const check = isAllowed(task.command, mode)
   if (!check.ok) {
     log(`blocked task ${task.id}: ${check.reason}`)
-    return {
-      id: task.id, status: 'fail', exit_code: 403,
-      stdout: '', stderr: check.reason, duration_ms: Date.now() - started,
-    }
+    return { id: task.id, status: 'fail', exit_code: 403, stdout: '', stderr: check.reason, duration_ms: Date.now() - started }
   }
   log(`running task ${task.id}: ${task.command.slice(0, 120)}`)
-  const r = await runShellCommand(task.command, task.timeout_seconds ?? 30)
+  const r = await runShellCommand(command, task.timeout_seconds ?? 30)
   const duration = Date.now() - started
   log(`task ${task.id} finished exit=${r.exit_code} in ${duration}ms`)
   return {
@@ -222,135 +182,105 @@ async function executeTask(task) {
   }
 }
 
-// ── Main ──────────────────────────────────────────────────────────
-function parseArgs(argv) {
-  const args = {}
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--hub') args.hub = argv[++i]
-    else if (a === '--name') args.name = argv[++i]
-    else if (a === '--token') args.token = argv[++i]
-    else if (a === '--register') args.register = true
-    else if (a === '--capabilities') args.capabilities = true
-    else if (a === '--check') args.check = true
-    else if (a === '--help' || a === '-h') args.help = true
-  }
-  return args
-}
-
-const USAGE = `AI Helper roaming node agent (zero dependencies)
-
-  node agent/ai-helper-agent.mjs --hub http://localhost:13000 --name my-laptop
-  node agent/ai-helper-agent.mjs --capabilities   # what this machine advertises
-  node agent/ai-helper-agent.mjs --check          # one heartbeat, then exit
-  node agent/ai-helper-agent.mjs --register       # force re-registration
-
-Env: AI_HELPER_HUB_URL, AI_HELPER_NODE_TOKEN, AI_HELPER_NODE_NAME,
-     AI_HELPER_AGENT_CONFIG, AI_HELPER_MODE=A|B (default B),
-     AI_HELPER_SHELL.  See ARCHITECTURE.md.
-`
-
 async function main() {
-  const args = parseArgs(process.argv.slice(2))
-  if (args.help) { console.log(USAGE); return }
-  if (args.capabilities) {
-    console.log(JSON.stringify(detectCapabilities(), null, 2))
-    return
+  const args = process.argv.slice(2)
+  let parsedHubUrl = '', parsedToken = '', parsedName = '', doRegister = false, doCheck = false
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]
+    if (a === '--hub') parsedHubUrl = args[++i]
+    else if (a === '--name') parsedName = args[++i]
+    else if (a === '--token') nodeToken = args[++i]
+    else if (a === '--register') doRegister = true
+    else if (a === '--capabilities') { console.log(JSON.stringify(detectCapabilities(), null, 2)); return }
+    else if (a === '--check') doCheck = true
+    else if (a === '--help' || a === '-h') {
+      console.log('AI Helper roaming node agent')
+      console.log('  node agent/ai-helper-agent.mjs --hub http://localhost:13002 --name my-device')
+      console.log('  node agent/ai-helper-agent.mjs --capabilities')
+      return
+    }
   }
+
+  hubUrl = parsedHubUrl || process.env.AI_HELPER_HUB_URL || ''
+  nodeToken = parsedToken || process.env.AI_HELPER_NODE_TOKEN || ''
+  parsedName = parsedName || process.env.AI_HELPER_NODE_TOKEN || ''
 
   const cfg = loadConfig()
-  hubUrl = (args.hub || process.env.AI_HELPER_HUB_URL || cfg.hubUrl || '').replace(/\/$/, '')
-  nodeToken = args.token || process.env.AI_HELPER_NODE_TOKEN || cfg.nodeToken || ''
+  cfg.hubUrl = hubUrl
+  cfg.nodeToken = nodeToken
+  cfg.nodeId = cfg.nodeId || null
+  cfg.name = parsedName || cfg.name || hostname()
 
   if (!hubUrl) {
     console.error('No hub URL. Pass --hub <url> or set AI_HELPER_HUB_URL.')
-    console.error(USAGE)
     process.exit(2)
   }
 
-  if (args.register || !nodeToken) {
-    const name = args.name || process.env.AI_HELPER_NODE_NAME || cfg.name || hostname()
-    log(`registering with hub at ${hubUrl} as "${name}"...`)
-    const { status, json } = await hubRequest('POST', '/api/nodes', { name })
+  if (doRegister || !nodeToken) {
+    log(`registering with hub at ${hubUrl} as "${cfg.name}"...`)
+    const { status, json } = await httpRequest('POST', '/api/nodes', { name: cfg.name })
     if (status !== 201 || !json?.token) {
       console.error(`Registration failed (HTTP ${status}): ${JSON.stringify(json)}`)
       process.exit(1)
     }
     nodeToken = json.token
-    cfg.hubUrl = hubUrl
     cfg.nodeToken = nodeToken
     cfg.nodeId = json.node?.id
-    cfg.name = json.node?.name || name
+    cfg.name = json.node?.name || cfg.name
     saveConfig(cfg)
-    log(`registered as ${cfg.nodeId} — token saved to ${configPath()}`)
+    log(`registered as ${cfg.nodeId}`)
   } else {
     cfg.hubUrl = hubUrl
     saveConfig(cfg)
   }
 
   const caps = detectCapabilities()
-  const hb = await hubRequest('POST', '/api/nodes/heartbeat', { capabilities: caps })
+  const hb = await httpRequest('POST', '/api/nodes/heartbeat', { capabilities: caps })
   if (hb.status === 401) {
-    console.error('Hub rejected this node token (401). Delete the agent config and re-register with --register.')
+    console.error('Hub rejected this node token (401). Re-register with --register.')
     process.exit(1)
   }
   if (hb.status !== 200) {
     console.error(`Heartbeat failed (HTTP ${hb.status}): ${JSON.stringify(hb.json)}`)
     process.exit(1)
   }
-  log(`connected to hub. platform=${caps.platform}/${caps.arch} shell=${caps.shell} commands=[${caps.commands.join(', ')}] mode=${process.env.AI_HELPER_MODE === 'A' ? 'A (live)' : 'B (safe)'}`)
+  log(`connected to hub. platform=${caps.platform}/${caps.arch} shell=${caps.shell} commands=[${caps.commands.join(', ')}] mode=B (safe)`)
 
-  if (args.check) {
+  if (doCheck) {
     console.log(JSON.stringify({ ok: true, hub: hubUrl, capabilities: caps }, null, 2))
     return
   }
 
   let stopping = false
-  const stop = () => { if (!stopping) { stopping = true; log('shutting down after current task...') } }
+  const stop = () => { if (!stopping) { stopping = true; log('shutting down...') } }
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
 
   let lastHeartbeat = Date.now()
-  let backoff = 2000
   while (!stopping) {
     try {
-      backoff = 2000
       if (Date.now() - lastHeartbeat > 15_000) {
-        const r = await hubRequest('POST', '/api/nodes/heartbeat', { capabilities: detectCapabilities() })
+        const r = await httpRequest('POST', '/api/nodes/heartbeat', { capabilities: detectCapabilities() })
         if (r.status === 200) lastHeartbeat = Date.now()
         else log(`heartbeat HTTP ${r.status}`)
       }
-      const { status, json } = await hubRequest('GET', '/api/nodes/tasks')
-      if (status === 401) {
-        console.error('Hub rejected this node token (401). Re-register with --register.')
-        process.exit(1)
-      }
+      const { status, json } = await httpRequest('GET', '/api/nodes/tasks')
       const task = json?.task
       if (task) {
-        const result = await executeTask(task)
-        const rep = await hubRequest('POST', '/api/nodes/tasks/result', result)
-        if (rep.status !== 200) log(`result report HTTP ${rep.status}: ${JSON.stringify(rep.json)}`)
+        const result = await executeTask(task.command)
+        await httpRequest('POST', '/api/nodes/tasks/result', result)
       } else {
         await sleep(2000)
       }
     } catch (err) {
-      log(`loop error: ${err?.message ?? err} — retrying in ${backoff / 1000}s`)
-      await sleep(backoff)
-      backoff = Math.min(30_000, backoff * 2)
+      log(`loop error: ${err?.message ?? err}`)
+      await sleep(2000)
     }
   }
   log('stopped.')
 }
 
-let isMain = false
-try {
-  // Compare realpaths: on Android /data/user/0/... aliases /data/data/...,
-  // so a raw import.meta.url vs argv[1] string match can miss.
-  isMain = !!process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])
-} catch { isMain = false }
-if (isMain) {
-  main().catch((err) => {
-    console.error(`[ai-helper-agent] fatal: ${err?.stack ?? err}`)
-    process.exit(1)
-  })
-}
+main().catch((err) => {
+  console.error('[ai-helper-agent] fatal:', err?.stack ?? err)
+  process.exit(1)
+})
