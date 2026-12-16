@@ -40,6 +40,26 @@ curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
 Only ever scan networks you own or operate. The baseline lives in
 `~/.ai-helper-lan-baseline.json` on the node — delete it to re-baseline.
 
+## Caller ID lookup (ethical, on-device)
+
+Look up a number against **your own** contacts and blocklist — nothing
+leaves the phone. Needs the Termux:API app (`termux-contact-list`).
+
+```bash
+# 1. (optional) create your blocklist — one number/prefix per line
+nano ~/.ai-helper-caller-blocklist.txt
+# e.g. 1800555   (blocks every 800-555 number)
+
+# 2. look up a number
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
+  -d '{"intent":"caller_lookup","params":{"number":"+18005551212"}}'
+```
+
+Verdicts: `BLOCKED (your blocklist, …)`, `KNOWN CONTACT <name>`, or
+`UNKNOWN — no match in contacts or blocklist`. Live incoming-call
+announcement needs a small listener app (roadmap) — this lookup is the
+brain it will query.
+
 ## Queue a task (any node that can run `sh`)
 
 ```bash

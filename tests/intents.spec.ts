@@ -114,3 +114,48 @@ test('wifi_status intent lifecycle', async ({ request }) => {
   })
   expect(reported.status()).toBe(200)
 })
+
+test('caller_lookup intent lifecycle', async ({ request }) => {
+  const name = `ci-caller-${stamp}`
+  const reg = await request.post('/api/nodes', { data: { name } })
+  expect(reg.status()).toBe(201)
+  const regBody = await reg.json()
+  const auth = { Authorization: `Bearer ${regBody.token}` }
+
+  const hb = await request.post('/api/nodes/heartbeat', {
+    headers: auth,
+    data: {
+      capabilities: {
+        platform: 'android', arch: 'arm64', osRelease: 'ci', hostname: 'ci-phone',
+        nodeVersion: 'v24', shell: '/system/bin/sh',
+        commands: ['sh', 'termux-contact-list'],
+      },
+    },
+  })
+  expect(hb.status()).toBe(200)
+
+  const created = await request.post('/api/tasks', {
+    data: { intent: 'caller_lookup', params: { number: '+18005551212' }, node_id: regBody.node.id },
+  })
+  expect(created.status()).toBe(201)
+  const { task } = await created.json()
+  expect(task.intent).toBe('caller_lookup')
+  expect(task.params?.number).toBe('+18005551212')
+
+  const poll = await request.get('/api/nodes/tasks', { headers: auth })
+  const claimed = (await poll.json()).task
+  expect(claimed?.id).toBe(task.id)
+
+  const reported = await request.post('/api/nodes/tasks/result', {
+    headers: auth,
+    data: {
+      id: task.id,
+      status: 'success',
+      exit_code: 0,
+      stdout: 'Caller +18005551212: KNOWN CONTACT Test Person',
+      stderr: '',
+      duration_ms: 15,
+    },
+  })
+  expect(reported.status()).toBe(200)
+})

@@ -31,7 +31,7 @@ export const DETECTED_COMMANDS = [
   'bash', 'sh', 'adb', 'systemctl', 'journalctl', 'apt-get', 'apt',
   'brew', 'docker', 'git', 'node', 'pnpm', 'npm', 'curl', 'wget', 'python3',
   'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
-  'ping', 'termux-wifi-connectioninfo',
+  'ping', 'termux-wifi-connectioninfo', 'termux-contact-list',
 ]
 
 // Same philosophy as the hub's /api/run-step allowlist. The node enforces
@@ -55,7 +55,7 @@ const ALLOWLIST_PREFIXES = [
   'git', 'docker', 'python3',
   'pkg install', 'pkg update',
   'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
-  'ping', 'termux-wifi-connectioninfo',
+  'ping', 'termux-wifi-connectioninfo', 'termux-contact-list',
 ]
 
 const DESTRUCTIVE_PREFIXES = [
@@ -253,6 +253,8 @@ function resolveIntent(task) {
       return { ok: true, command: 'termux-wifi-connectioninfo', needs: 'termux-wifi-connectioninfo' }
     case 'lan_scan':
       return { ok: true, internal: 'lan_scan', needs: 'ping' }
+    case 'caller_lookup':
+      return { ok: true, internal: 'caller_lookup', needs: 'termux-contact-list' }
     case 'announce': {
       const text = sanitizeAnnounceText(params.text)
       if (!text) return { ok: false, reason: 'announce intent requires params.text' }
@@ -366,6 +368,120 @@ async function runLanScan(task, started) {
   }
 }
 
+export function normalizePhone(raw) {
+  const digits = String(raw ?? '').replace(/\D/g, '')
+  return digits.length > 10 ? digits.slice(-10) : digits
+}
+
+function callerBlocklistPath() {
+  return process.env.AI_HELPER_CALLER_BLOCKLIST || path.join(homedir(), '.ai-helper-caller-blocklist.txt')
+}
+
+export function normalizePhoneFull(raw) {
+  return String(raw ?? '').replace(/\D/g, '')
+}
+
+function loadBlocklist() {
+  try {
+    return readFileSync(callerBlocklistPath(), 'utf-8')
+      .split('\n')
+      .map((line) => normalizePhoneFull(line.trim()))
+      .filter((n) => n.length >= 4)
+  } catch {
+    return []
+  }
+}
+
+const NANP_AREA_NAMES = {
+  '201': 'New Jersey', '202': 'Washington DC', '203': 'Connecticut', '206': 'Seattle WA',
+  '210': 'San Antonio TX', '212': 'New York NY', '213': 'Los Angeles CA', '214': 'Dallas TX',
+  '216': 'Cleveland OH', '225': 'Baton Rouge LA', '303': 'Denver CO', '312': 'Chicago IL',
+  '313': 'Detroit MI', '404': 'Atlanta GA', '412': 'Pittsburgh PA', '414': 'Milwaukee WI',
+  '415': 'San Francisco CA', '504': 'New Orleans LA', '512': 'Austin TX', '617': 'Boston MA',
+  '615': 'Nashville TN', '619': 'San Diego CA', '651': 'Minneapolis MN', '702': 'Las Vegas NV',
+  '704': 'Charlotte NC', '713': 'Houston TX', '801': 'Salt Lake City UT', '816': 'Kansas City MO',
+  '919': 'Raleigh NC', '337': 'Lafayette LA',
+}
+const TOLL_FREE_AREA_CODES = new Set(['800', '822', '833', '844', '855', '866', '877', '888'])
+const COUNTRY_BY_PREFIX = [
+  ['44', 'UK'], ['61', 'Australia'], ['49', 'Germany'], ['33', 'France'],
+  ['81', 'Japan'], ['86', 'China'], ['91', 'India'], ['55', 'Brazil'], ['52', 'Mexico'],
+]
+
+export function classifyNumber(fullDigits) {
+  if (!fullDigits) return { region: 'unknown', type: 'unknown' }
+  if (fullDigits.startsWith('1') && fullDigits.length === 11) {
+    const area = fullDigits.slice(1, 4)
+    if (TOLL_FREE_AREA_CODES.has(area)) return { region: 'US/Canada toll-free', type: 'toll-free' }
+    const name = NANP_AREA_NAMES[area]
+    return { region: name ? `US/Canada · ${name} (${area})` : `US/Canada (${area})`, type: 'landline/mobile (unverifiable)' }
+  }
+  if (fullDigits.startsWith('1900')) return { region: 'US/Canada premium', type: 'premium-rate' }
+  // 10 digits with no leading 0/1: NANP only when the area code is one we
+  // actually recognize — otherwise it may be an international local format.
+  if (fullDigits.length === 10 && !'01'.includes(fullDigits[0])
+      && (TOLL_FREE_AREA_CODES.has(fullDigits.slice(0, 3)) || NANP_AREA_NAMES[fullDigits.slice(0, 3)])) {
+    return classifyNumber(`1${fullDigits}`)
+  }
+  for (const [prefix, name] of COUNTRY_BY_PREFIX) {
+    if (fullDigits.startsWith(prefix)) return { region: name, type: 'international' }
+  }
+  if (fullDigits.startsWith('1')) return { region: 'US/Canada', type: 'unknown' }
+  return { region: 'international (unknown country code)', type: 'international' }
+}
+
+export async function runCallerLookup(task, started = Date.now()) {
+  const params = task.params ?? {}
+  const number = normalizePhone(params.number)
+  if (number.length < 7) {
+    return {
+      id: task.id, status: 'fail', exit_code: 400,
+      stdout: '', stderr: 'caller_lookup requires params.number (at least 7 digits)', duration_ms: Date.now() - started,
+    }
+  }
+
+  const fullNumber = normalizePhoneFull(params.number)
+  for (const entry of loadBlocklist()) {
+    if (fullNumber.startsWith(entry) || number.startsWith(entry) || entry.startsWith(number) || entry === fullNumber) {
+      const verdict = `Caller ${String(params.number)}: BLOCKED (your blocklist, match ${entry})`
+      log(verdict)
+      return { id: task.id, status: 'success', exit_code: 0, stdout: verdict, stderr: '', duration_ms: Date.now() - started }
+    }
+  }
+
+  if (!commandExists('termux-contact-list')) {
+    const reason = 'caller lookup unsupported on this node: termux-contact-list not available (install Termux:API)'
+    log(reason)
+    return {
+      id: task.id, status: 'fail', exit_code: 501,
+      stdout: '', stderr: `unsupported: ${reason}`, duration_ms: Date.now() - started,
+    }
+  }
+
+  let contactName = null
+  try {
+    const r = spawnSync('termux-contact-list', [], { timeout: 8000, encoding: 'utf-8' })
+    const contacts = JSON.parse(r.stdout ?? '[]')
+    if (Array.isArray(contacts)) {
+      for (const contact of contacts) {
+        if (contact.name
+            && (normalizePhoneFull(contact.number) === fullNumber || normalizePhone(contact.number) === number)) {
+          contactName = contact.name
+          break
+        }
+      }
+    }
+  } catch { /* fall through to unknown */ }
+
+  const cls = classifyNumber(fullNumber)
+  const where = cls.region === 'unknown' ? '' : `${cls.region}, ${cls.type}; `
+  const verdict = contactName
+    ? `Caller ${String(params.number)}: KNOWN CONTACT ${contactName}`
+    : `Caller ${String(params.number)}: UNKNOWN — ${where}no match in contacts or blocklist`
+  log(verdict)
+  return { id: task.id, status: 'success', exit_code: 0, stdout: verdict, stderr: '', duration_ms: Date.now() - started }
+}
+
 async function executeTask(task) {
   const started = Date.now()
   const mode = process.env.AI_HELPER_MODE === 'A' ? 'A' : 'B'
@@ -379,6 +495,9 @@ async function executeTask(task) {
         id: task.id, status: 'fail', exit_code: 501,
         stdout: '', stderr: `unsupported: ${resolved.reason}`, duration_ms: Date.now() - started,
       }
+    }
+    if (resolved.internal === 'caller_lookup') {
+      return runCallerLookup(task, started)
     }
     if (!commandExists(resolved.needs)) {
       const reason = `intent ${task.intent} unsupported on this node: ${resolved.needs} not available`
