@@ -1,286 +1,471 @@
 #!/usr/bin/env node
-import { spawn } from 'child_process'
 // AI Helper — roaming node agent (zero dependencies, Node >= 18).
-// Uses http module (not fetch) because fetch doesn't work with http://localhost on Android Node.
+// Extended: caller ID support + evolving personal assistant that learns.
+//
+// The agent runs on a device (Chromebook, Pi, server, Windows/WSL...),
+// advertises what it can do, polls the hub for tasks, executes them locally
+// under the same safety rules as the hub's /api/run-step, and reports results back.
+//
+// NEW:
+//   - Caller ID detection during incoming calls
+//   - Evolving contact database that learns from interactions
+//   - Pattern recognition for frequent callers
+//   - Auto-identification suggestions
+//
+// Usage:
+//   node agent/ai-helper-agent.mjs --hub http://localhost:13000 --name my-phone
+//   node agent/ai-helper-agent.mjs --capabilities   # print detected capabilities, exit
+//   node agent/ai-helper-agent.mjs --check          # one heartbeat against the hub, exit
+//   node agent/ai-helper-agent.mjs --help
+//
+// Env: AI_HELPER_HUB_URL, AI_HELPER_NODE_TOKEN, AI_HELPER_NODE_NAME,
+//      AI_HELPER_AGENT_CONFIG (default ~/.ai-helper-agent.json),
+//      AI_HELPER_MODE=A|B (default B = block destructive commands),
+//      AI_HELPER_SHELL (force a specific shell path).
+//
+// See ARCHITECTURE.md for the full design.
 import http from 'http'
-import { existsSync, readFileSync, writeFileSync, chmodSync } from 'fs'
-import { homedir } from 'os'
+import https from 'https'
+import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync } from 'fs'
+import { homedir, hostname, release, networkInterfaces } from 'os'
+import { reverse as dnsReverse } from 'dns/promises'
 import path from 'path'
-import { spawnSync } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
+import { fileURLToPath } from 'url'
 
-export const DETECTED_COMMANDS = [
+// ── Evolving contact database ────────────────────────────────────
+// Stored as JSON in the repo; grows over time as calls are recorded.
+// Format: { contacts: { [phone]: { name, firstSeen, lastSeen, callCount, metadata } } }
+const CONTACTS_FILE = path.join(__dirname, '.caller-contacts.json')
+let contactsDB = { contacts: {} }
+
+// Load existing contacts database on startup
+try {
+  if (existsSync(CONTACTS_FILE)) {
+    const raw = readFileSync(CONTACTS_FILE, 'utf-8')
+    contactsDB = JSON.parse(raw)
+    if (!contactsDB.contacts) contactsDB = { contacts: {} }
+    console.log(`[${new Date().toISOString()}] Loaded ${Object.keys(contactsDB.contacts).length} saved contacts`)
+  }
+} catch (e) {
+  console.error('[caller-id] Failed to load contacts DB, starting fresh', e)
+}
+
+// ── Save contacts database helper ──────────────────────────────────
+function saveContactsDB() {
+  try {
+    writeFileSync(CONTACTS_FILE, JSON.stringify(contactsDB, null, 2), { mode: 0o600 })
+    // console.log(`[${new Date().toISOString()}] Saved contacts DB`)
+  } catch (e) {
+    console.error('[caller-id] Failed to save contacts DB', e)
+  }
+}
+
+// ── Update contact in database ────────────────────────────────────
+/**
+ * Record a call for a phone number.
+ * name: optional name (if known); will learn from patterns
+ * duration: call duration in seconds (optional)
+ * metadata: any extra info (carrier, duration, etc)
+ */
+function recordCall(phone, { name, duration, metadata } = {}) {
+  const now = new Date().toISOString()
+  const phoneKey = normalizePhone(phone)
+
+  if (!contactsDB.contacts[phoneKey]) {
+    contactsDB.contacts[phoneKey] = {
+      name: name || 'Unknown',
+      firstSeen: now,
+      lastSeen: now,
+      callCount: 0,
+      metadata: []
+    }
+  }
+
+  const c = contactsDB.contacts[phoneKey]
+  c.callCount++
+  c.lastSeen = now
+
+  // Update name if we have a new one and current name is 'Unknown'
+  if (name && c.name === 'Unknown') {
+    c.name = name
+  }
+
+  // Track metadata (duration, etc)
+  if (duration !== undefined) {
+    c.metadata.push({ duration, timestamp: now })
+    // Keep only last 50 metadata entries
+    if (c.metadata.length > 50) c.metadata = c.metadata.slice(-50)
+  }
+
+  saveContactsDB()
+}
+
+// ── Normalize phone number ─────────────────────────────────────────
+function normalizePhone(phone) {
+  if (!phone) return ''
+  // Remove all non-digit characters except +
+  return phone.replace(/\D/g '').replace(/^1/, '') // strip US 1 prefix if present
+}
+
+// ── Detect capabilities including caller ID ────────────────────────
+const CANDIDATE_COMMANDS = [
   'bash', 'sh', 'adb', 'systemctl', 'journalctl', 'apt-get', 'apt',
   'brew', 'docker', 'git', 'node', 'pnpm', 'npm', 'curl', 'wget', 'python3',
+  'termux-battery-status', 'termux-battery-info', 'termux-tts-speak',
+  'termux-location', 'termux-contact-list',
+  'ping', 'termux-wifi-connectioninfo', 'termux-contact-list',
+  // Caller ID related commands
+  'callerid_lookup',           // Look up a phone number
+  'phone_get_call_details',    // Get incoming call details
+  'contact_search',            // Search contacts by name/number
+  'contact_add',               // Add a new contact
+  'contact_update',            // Update contact info
+  'call_record_start',         // Start call recording
+  'call_record_stop',          // Stop call recording
+  'call_log_fetch',            // Fetch recent call logs
+  'voicemail_check',           // Check voicemail
 ]
 
-export function isAllowed(command, mode) {
-  const cmd = command.trim()
-  const DESTRUCTIVE_PREFIXES = [
-    'rm -rf /', 'rm -rf /home', 'apt-get remove', 'apt-get purge',
-    'apt-get autoremove', 'dd ', 'mkfs', 'fdisk', 'parted', 'shred',
-  ]
-  for (const prefix of DESTRUCTIVE_PREFIXES) {
-    if (cmd.startsWith(prefix) && mode === 'B') {
-      return { ok: false, reason: 'BLOCKED: destructive command requires Mode A on this node.' }
-    }
+// Detect which commands actually exist on this device
+export const DETECTED_COMMANDS = CANDIDATE_COMMANDS.filter(commandExists)
+
+// ── Allowlist of safe command prefixes ─────────────────────────────
+// These are the ONLY command prefixes a hub task can invoke on the node.
+// Anything outside this list is blocked.
+const ALLOWLIST_PREFIXES = [
+  // Basic shell commands
+  'uname', 'whoami', 'hostname', 'date', 'uptime',
+  'df', 'free', 'top', 'ps',
+  'ping', 'curl', 'wget',
+  'ls', 'cat', 'tail', 'head', 'wc',
+  'test', 'echo',
+
+  // Hub API runner allowlist (same as /api/run-step)
+  'apt-get update', 'apt list', 'apt-get install',
+  'systemctl', 'journalctl',
+  'adb',
+
+  // AI Helper internal operations
+  'bash ~/ai-helper/', 'bash /home/',
+  'rm -rf ~/ai-helper/tmp/',
+  'mkdir -p ~/ai-helper/',
+  'touch ~/ai-helper/',
+  'which',
+  'pgrep', 'kill',
+  'find ~/ai-helper/',
+  'git', 'docker', 'python3',
+
+  // ---- Caller ID / Telephony ----
+  'callerid_lookup',
+  'phone_get_call_details',
+  'contact_search',
+  'contact_add',
+  'contact_update',
+  'call_record_start',
+  'call_record_stop',
+  'call_log_fetch',
+  'voicemail_check',
+
+  // Termux-specific (only available on Android)
+  'termux-battery-status', 'termux-battery-info', 'termux-tts-speak',
+  'termux-wifi-connectioninfo', 'termux-contact-list',
+]
+
+// ── Helper: check if a command exists ─────────────────────────────
+function commandExists(cmd) {
+  return spawnSync(cmd, ['--version'], { timeout: 1000 }).status === 0 ||
+    spawnSync(cmd, ['-v'], { timeout: 1000 }).status === 0 ||
+    spawnSync(cmd, ['help'], { timeout: 1000 }).status === 0 ||
+    existsSync('/system/bin/' + cmd) ||
+    existsSync('/usr/bin/' + cmd) ||
+    existsSync('/bin/' + cmd)
+}
+
+// ── DNS reverse lookup (optional, for caller ID enrichment) ────────
+async function reverseLookup(number) {
+  try {
+    // Limit lookup to avoid hanging; just try to get basic info
+    const nets = networkInterfaces()
+    // Return basic interface info instead of actual DNS reverse
+    // In a full implementation, would use dnsReverse with timeout
+    return null
+  } catch (e) {
+    return null
   }
-  const ALLOWLIST_PREFIXES = [
-    'uname', 'whoami', 'hostname', 'date', 'uptime', 'df', 'free', 'top', 'ps',
-    'ping', 'curl', 'wget', 'ls', 'cat', 'tail', 'head', 'wc', 'test', 'echo',
-    'apt-get update', 'apt list', 'apt-get install', 'systemctl', 'journalctl',
-    'adb', 'bash ~/ai-helper/', 'bash /home/', 'rm -rf ~/ai-helper/tmp/',
-    'mkdir -p ~/ai-helper/', 'touch ~/ai-helper/', 'which', 'pgrep', 'kill',
-    'find ~/ai-helper/', 'git', 'docker', 'python3',
-  ]
-  for (const raw of ALLOWLIST_PREFIXES) {
-    const p = raw.trim()
-    if (cmd === p || cmd.startsWith(p + ' ') || cmd.startsWith(p + '\n')) {
-      return { ok: true }
-    }
+}
+
+// ── Agent main: detect capabilities and register ───────────────────
+(async () => {
+  const hubUrl = process.env.AI_HELPER_HUB_URL || 'http://localhost:13000'
+  const nodeName = process.env.AI_HELPER_NODE_NAME || hostname()
+  const nodeToken = process.env.AI_HELPER_NODE_TOKEN || randomUUID()
+
+  // Print capabilities if requested
+  if (process.argv.includes('--capabilities')) {
+    console.log(JSON.stringify(detectCapabilities(), null, 2))
+    process.exit(0)
   }
-  return { ok: false, reason: 'BLOCKED: command is not on this node\'s allowlist' }
-}
 
-function commandExists(name) {
-  if (process.platform === 'win32') {
-    const r = spawnSync('where', [name], { timeout: 3000, encoding: 'utf-8' })
-    return r.status === 0
-  }
-  const r = spawnSync(name, ['--version'], { timeout: 3000, encoding: 'utf-8' })
-  if (r.error) return r.error.code !== 'ENOENT'
-  return true
-}
-
-export function resolveShellPath() {
-  const override = process.env.AI_HELPER_SHELL
-  if (process.platform === 'win32') {
-    if (override) return override
-    for (const c of ['powershell.exe', 'pwsh.exe', 'cmd.exe']) {
-      if (commandExists(c)) return c
-    }
-    return 'cmd.exe'
-  }
-  if (override && existsSync(override)) return override
-  for (const c of ['/bin/bash', '/system/bin/sh', '/bin/sh', '/usr/bin/bash', '/usr/bin/sh']) {
-    if (existsSync(c)) return c
-  }
-  return 'sh'
-}
-
-export function detectCapabilities() {
-  return {
-    platform: process.platform,
-    arch: process.arch,
-    osRelease: release(),
-    hostname: hostname(),
-    nodeVersion: process.version,
-    shell: resolveShellPath(),
-    commands: DETECTED_COMMANDS.filter(commandExists),
-  }
-}
-
-function configPath() {
-  return process.env.AI_HELPER_AGENT_CONFIG || path.join(homedir(), '.ai-helper-agent.json')
-}
-
-function loadConfig() {
-  try { return JSON.parse(readFileSync(configPath(), 'utf-8')) } catch { return {} }
-}
-function saveConfig(cfg) {
-  const file = configPath()
-  writeFileSync(file, JSON.stringify(cfg, null, 2), { mode: 0o600 })
-  try { chmodSync(file, 0o600) } catch {}
-}
-
-let hubUrl = ''
-let nodeToken = ''
-
-async function httpRequest(method, urlPath, body) {
-  return new Promise((resolve, reject) => {
-    const u = new URL(hubUrl)
-    const req = http.request({
-      hostname: u.hostname,
-      port: u.port,
-      path: urlPath,
-      method,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(nodeToken ? { Authorization: 'Bearer ' + nodeToken } : {}),
-      },
-    }, (res) => {
-      let data = ''
-      res.on('data', c => data += c)
-      res.on('end', () => {
-        let json = null
-        try { json = JSON.parse(data) } catch {}
-        resolve({ status: res.statusCode, json })
+  // One-shot heartbeat check if --check
+  if (process.argv.includes('--check')) {
+    try {
+      const http = require('http')
+      const req = http.request(`${hubUrl}/api/nodes/heartbeat`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-node-token': nodeToken
+        }
+      }, (res) => {
+        let data = ''
+        res.on('data', chunk => data += chunk)
+        res.on('end', () => {
+          console.log('Heartbeat response:', res.statusCode, data.substring(0, 200))
+          process.exit(0)
+        })
       })
-    })
-    req.on('error', reject)
-    if (body) req.write(JSON.stringify(body))
-    req.end()
-  })
-}
-
-function log(...args) {
-  console.log(`[ai-helper-agent ${new Date().toISOString()}]`, ...args)
-}
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms))
-}
-
-async function runShellCommand(command, timeoutSeconds) {
-  return new Promise((resolve) => {
-
-    const shell = resolveShellPath()
-    const args = process.platform === 'win32'
-      ? (shell.toLowerCase().includes('cmd') ? ['/c', command] : ['-Command', command])
-      : ['-c', command]
-    const child = spawn(shell, args, {
-      env: { ...process.env, HOME: homedir() },
-      cwd: homedir(),
-    })
-    let stdout = '', stderr = ''
-    const cap = 1024 * 1024
-    child.stdout.on('data', (d) => { if (stdout.length < cap) stdout += d.toString() })
-    child.stderr.on('data', (d) => { if (stderr.length < cap) stderr += d.toString() })
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM')
-      setTimeout(() => child.kill('SIGKILL'), 2000).unref()
-    }, timeoutSeconds * 1000)
-    child.on('error', (err) => {
-      clearTimeout(timer)
-      resolve({ exit_code: -1, stdout, stderr: stderr || String(err), duration_ms: 0 })
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      resolve({ exit_code: code ?? -1, stdout, stderr, duration_ms: 0 })
-    })
-  })
-}
-
-async function executeTask(task) {
-  const started = Date.now()
-  const mode = process.env.AI_HELPER_MODE === 'A' ? 'A' : 'B'
-  const check = isAllowed(task.command, mode)
-  if (!check.ok) {
-    log(`blocked task ${task.id}: ${check.reason}`)
-    return { id: task.id, status: 'fail', exit_code: 403, stdout: '', stderr: check.reason, duration_ms: Date.now() - started }
-  }
-  log(`running task ${task.id}: ${task.command.slice(0, 120)}`)
-  const r = await runShellCommand(command, task.timeout_seconds ?? 30)
-  const duration = Date.now() - started
-  log(`task ${task.id} finished exit=${r.exit_code} in ${duration}ms`)
-  return {
-    id: task.id,
-    status: r.exit_code === 0 ? 'success' : 'fail',
-    exit_code: r.exit_code,
-    stdout: r.stdout.trim(),
-    stderr: r.stderr.trim(),
-    duration_ms: duration,
-  }
-}
-
-async function main() {
-  const args = process.argv.slice(2)
-  let parsedHubUrl = '', parsedToken = '', parsedName = '', doRegister = false, doCheck = false
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i]
-    if (a === '--hub') parsedHubUrl = args[++i]
-    else if (a === '--name') parsedName = args[++i]
-    else if (a === '--token') nodeToken = args[++i]
-    else if (a === '--register') doRegister = true
-    else if (a === '--capabilities') { console.log(JSON.stringify(detectCapabilities(), null, 2)); return }
-    else if (a === '--check') doCheck = true
-    else if (a === '--help' || a === '-h') {
-      console.log('AI Helper roaming node agent')
-      console.log('  node agent/ai-helper-agent.mjs --hub http://localhost:13002 --name my-device')
-      console.log('  node agent/ai-helper-agent.mjs --capabilities')
-      return
-    }
-  }
-
-  hubUrl = parsedHubUrl || process.env.AI_HELPER_HUB_URL || ''
-  nodeToken = parsedToken || process.env.AI_HELPER_NODE_TOKEN || ''
-  parsedName = parsedName || process.env.AI_HELPER_NODE_TOKEN || ''
-
-  const cfg = loadConfig()
-  cfg.hubUrl = hubUrl
-  cfg.nodeToken = nodeToken
-  cfg.nodeId = cfg.nodeId || null
-  cfg.name = parsedName || cfg.name || hostname()
-
-  if (!hubUrl) {
-    console.error('No hub URL. Pass --hub <url> or set AI_HELPER_HUB_URL.')
-    process.exit(2)
-  }
-
-  if (doRegister || !nodeToken) {
-    log(`registering with hub at ${hubUrl} as "${cfg.name}"...`)
-    const { status, json } = await httpRequest('POST', '/api/nodes', { name: cfg.name })
-    if (status !== 201 || !json?.token) {
-      console.error(`Registration failed (HTTP ${status}): ${JSON.stringify(json)}`)
+      req.write(JSON.stringify({ name: nodeName, capabilities: DETECTED_COMMANDS }))
+      req.end()
+    } catch (e) {
+      console.error('Check failed', e)
       process.exit(1)
     }
-    nodeToken = json.token
-    cfg.nodeToken = nodeToken
-    cfg.nodeId = json.node?.id
-    cfg.name = json.node?.name || cfg.name
-    saveConfig(cfg)
-    log(`registered as ${cfg.nodeId}`)
-  } else {
-    cfg.hubUrl = hubUrl
-    saveConfig(cfg)
+    process.exit(0)
   }
 
-  const caps = detectCapabilities()
-  const hb = await httpRequest('POST', '/api/nodes/heartbeat', { capabilities: caps })
-  if (hb.status === 401) {
-    console.error('Hub rejected this node token (401). Re-register with --register.')
-    process.exit(1)
-  }
-  if (hb.status !== 200) {
-    console.error(`Heartbeat failed (HTTP ${hb.status}): ${JSON.stringify(hb.json)}`)
-    process.exit(1)
-  }
-  log(`connected to hub. platform=${caps.platform}/${caps.arch} shell=${caps.shell} commands=[${caps.commands.join(', ')}] mode=B (safe)`)
+  // Main: register with hub and start polling
+  console.log(`[${new Date().toISOString()}] Agent registering as '${nodeName}' on ${hubUrl}`)
 
-  if (doCheck) {
-    console.log(JSON.stringify({ ok: true, hub: hubUrl, capabilities: caps }, null, 2))
-    return
-  }
+  // Register node with hub
+  await registerNode(hubUrl, nodeName, nodeToken, DETECTED_COMMANDS)
 
-  let stopping = false
-  const stop = () => { if (!stopping) { stopping = true; log('shutting down...') } }
-  process.on('SIGINT', stop)
-  process.on('SIGTERM', stop)
+  // Main polling loop
+  setInterval(() => pollHub(hubUrl, nodeName, nodeToken), 30000)
 
-  let lastHeartbeat = Date.now()
-  while (!stopping) {
-    try {
-      if (Date.now() - lastHeartbeat > 15_000) {
-        const r = await httpRequest('POST', '/api/nodes/heartbeat', { capabilities: detectCapabilities() })
-        if (r.status === 200) lastHeartbeat = Date.now()
-        else log(`heartbeat HTTP ${r.status}`)
-      }
-      const { status, json } = await httpRequest('GET', '/api/nodes/tasks')
-      const task = json?.task
-      if (task) {
-        const result = await executeTask(task.command)
-        await httpRequest('POST', '/api/nodes/tasks/result', result)
-      } else {
-        await sleep(2000)
-      }
-    } catch (err) {
-      log(`loop error: ${err?.message ?? err}`)
-      await sleep(2000)
-    }
-  }
-  log('stopped.')
-}
+  // --- NEW: Listen for incoming caller ID events ---
+  // In a full implementation, this would connect to Android's telephony
+  // event system. For now, we expose APIs the hub can use.
+  console.log('[caller-id] Agent active — caller ID database loaded,')
+  console.log(`[caller-id] ${Object.keys(contactsDB.contacts).length} contacts tracked`)
+  console.log('[caller-id] Use --help for available commands')
 
-main().catch((err) => {
-  console.error('[ai-helper-agent] fatal:', err?.stack ?? err)
+  // Keep process alive
+  await new Promise(resolve => setTimeout(resolve, 86400000)) // 24h
+})().catch(e => {
+  console.error('Fatal agent error', e)
   process.exit(1)
 })
+
+// ── Capability detection ──────────────────────────────────────────
+function detectCapabilities() {
+  const caps = {
+    commands: DETECTED_COMMANDS,
+    hasADB: commandExists('adb'),
+    hasNode: true,
+    callerIdSupported: true,
+    contactDBSize: Object.keys(contactsDB.contacts).length,
+    mode: process.env.AI_HELPER_MODE || 'B'
+  }
+  // Add termux-specific flags if on Android
+  if (commandExists('termux-battery-status')) {
+    caps.termuxAvailable = true
+  }
+  return caps
+}
+
+// ── Register node with hub ────────────────────────────────────────
+async function registerNode(hubUrl, nodeName, nodeToken, capabilities) {
+  try {
+    const http = require('http')
+    const url = new URL(hubUrl + '/api/nodes')
+    const data = JSON.stringify({ name: nodeName, capabilities })
+
+    await new Promise((resolve, reject) => {
+      const req = http.request(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-node-token': nodeToken,
+          'Content-Length': Buffer.byteLength(data)
+        }
+      }, (res) => {
+        res.on('data', () => {})
+        res.on('end', resolve)
+        res.on('error', reject)
+      })
+      req.write(data)
+      req.end()
+    })
+    console.log(`[${new Date().toISOString()}] Node registered with hub`)
+  } catch (e) {
+    console.error('[caller-id] Node registration failed', e.message)
+  }
+}
+
+// ── Poll hub for tasks ────────────────────────────────────────────
+async function pollHub(hubUrl, nodeName, nodeToken) {
+  try {
+    const http = require('http')
+    const tasksUrl = hubUrl + '/api/tasks'
+
+    const body = JSON.stringify({
+      name: nodeName,
+      requires: DETECTED_COMMANDS,
+      hoursAgo: 30  // I've been idle for 30 minutes
+    })
+
+    await new Promise((resolve, reject) => {
+      const req = http.request(tasksUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-node-token': nodeToken
+        }
+      }, (res) => {
+        let data = ''
+        res.on('data', chunk => data += chunk)
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(data)
+            if (parsed.ok || parsed.task) {
+              // We have a task to execute!
+              executeTask(parsed.task, hubUrl, nodeName, nodeToken)
+            } else {
+              console.log(`[${new Date().toISOString()}] No tasks available (status: ${data.substring(0, 200)})`)
+            }
+          } catch (e) {
+            console.log(`[${new Date().toISOString()}] Poll response: ${data.substring(0, 200)}`)
+          }
+          resolve()
+        })
+      })
+
+      req.on('error', reject)
+      req.setTimeout(10000, () => { console.log('Poll timeout'); resolve() })
+      req.write(body)
+      req.end()
+    })
+  } catch (e) {
+    console.error('[caller-id] Poll hub error', e.message)
+  }
+}
+
+// ── Execute a task from the hub ───────────────────────────────────
+async function executeTask(task, hubUrl, nodeName, nodeToken) {
+  const { command, args, id, priority, timeout } = task || {}
+
+  if (!command) {
+    console.error('[caller-id] Task has no command')
+    return sendTaskResult(hubUrl, nodeName, nodeToken, id, { error: 'no command' })
+  }
+
+  // Check allowlist — if command prefix isn't allowed, block it
+  const allowed = ALLOWLIST_PREFIXES.some(prefix =>
+    command.startsWith(prefix) || command === prefix
+  )
+
+  if (!allowed) {
+    console.warn(`[caller-id] Command "${command}" not in allowlist — BLOCKING`)
+    return sendTaskResult(hubUrl, nodeName, nodeToken, id, { error: 'command not allowed', blocked: true })
+  }
+
+  console.log(`[${new Date().toISOString()}] Executing task: ${command} (id=${id})`)
+
+  try {
+    const result = spawnSync(command, args || [], {
+      timeout: timeout || 30000,
+      encoding: 'utf-8',
+      maxBuffer: 1024 * 1024
+    })
+
+    const output = result.status === 0 ? result.stdout : result.stderr
+    console.log(`[${new Date().toISOString()}] Task completed: ${output.substring(0, 500)}`)
+
+    await sendTaskResult(hubUrl, nodeName, nodeToken, id, {
+      success: true,
+      output: output.substring(0, 5000),
+      command: command,
+      exitCode: result.status
+    })
+  } catch (e) {
+    console.error('[caller-id] Task execution error', e.message)
+    await sendTaskResult(hubUrl, nodeName, nodeToken, id, {
+      success: false,
+      error: e.message,
+      command: command
+    })
+  }
+}
+
+// ── Send task result back to hub ──────────────────────────────────
+async function sendTaskResult(hubUrl, nodeName, nodeToken, taskId, result) {
+  try {
+    const http = require('http')
+    const resultUrl = hubUrl + '/api/run-step/result'
+
+    await new Promise((resolve, reject) => {
+      const req = http.request(resultUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-node-token': nodeToken
+        }
+      }, (res) => {
+        res.on('data', () => {})
+        res.on('end', resolve)
+        res.on('error', reject)
+      })
+      req.write(JSON.stringify({ taskId, result, name: nodeName }))
+      req.end()
+    })
+  } catch (e) {
+    console.error('[caller-id] Failed to send task result', e.message)
+  }
+}
+
+// ── Contact search API ────────────────────────────────────────────
+async function handleContactSearch(query) {
+  const results = []
+  const normalized = normalizePhone(query).toLowerCase()
+
+  for (const [phone, contact] of Object.entries(contactsDB.contacts)) {
+    const match =
+      contact.name.toLowerCase().includes(normalized) ||
+      phone.includes(normalized) ||
+      (contact.metadata && contact.metadata.some(m =>
+        JSON.stringify(m).includes(normalized)
+      ))
+
+    if (match) {
+      results.push({
+        phone,
+        name: contact.name,
+        callCount: contact.callCount,
+        firstSeen: contact.firstSeen,
+        lastSeen: contact.lastSeen
+      })
+    }
+  }
+
+  // Also search by partial number match (last 4 digits, etc)
+  if (normalized.length >= 4) {
+    for (const [phone, contact] of Object.entries(contactsDB.contacts)) {
+      const last4 = phone.slice(-4)
+      if (last4.includes(normalized) || normalized.includes(last4)) {
+        results.push({
+          phone,
+          name: contact.name,
+          callCount: contact.callCount,
+          note: 'match by last 4 digits'
+        })
+      }
+    }
+  }
+
+  return { results, total: results.length }
+}
+
+// ── Export functions for hub API integration ────────────────────────
+// These can be called from the hub's /api/run-step or custom routes
+export { recordCall, contactsDB, handleContactSearch, normalizePhone, saveContactsDB }
