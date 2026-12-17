@@ -19,7 +19,7 @@ const WATCH_ALERT_TIMEOUT_MS = 10_000
 const WATCH_MAX_BODY_BYTES = 1_000_000
 const WATCH_TICK_MS = 15_000
 
-const PAGES_DIR = path.join(path.dirname(import.meta.url), 'pages')
+const PAGES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pages')
 
 async function readPage(name) {
   try {
@@ -104,6 +104,39 @@ async function touchNode(nodeId, capabilities) {
   })
 }
 
+function taskMatchesNode(task, node) {
+  if (task.node_id && task.node_id !== node.id) return false
+  const caps = node.capabilities?.commands ?? []
+  return (task.requires ?? []).every((cmd) => caps.includes(cmd))
+}
+
+async function claimNextTask(node) {
+  return mutate((data) => {
+    const task = data.tasks.find((t) => t.status === 'queued' && taskMatchesNode(t, node))
+    if (!task) return null
+    task.status = 'running'
+    task.assignedNodeId = node.id
+    task.assignedAt = new Date().toISOString()
+    return { ...task }
+  })
+}
+
+async function reportTaskResult(nodeId, result) {
+  return mutate((data) => {
+    const task = data.tasks.find((t) => t.id === result.id)
+    if (!task || task.status !== 'running' || task.assignedNodeId !== nodeId) return null
+    task.status = result.status
+    task.finishedAt = new Date().toISOString()
+    task.result = {
+      exit_code: result.exit_code,
+      stdout: (result.stdout ?? '').slice(0, MAX_OUTPUT_CHARS),
+      stderr: (result.stderr ?? '').slice(0, MAX_OUTPUT_CHARS),
+      duration_ms: result.duration_ms,
+    }
+    return { ...task }
+  })
+}
+
 async function readWatches() {
   try {
     const parsed = JSON.parse(await readFile(WATCH_FILE, 'utf-8'))
@@ -166,6 +199,48 @@ function normalizeWatchInput(body, partial = false) {
   return { value }
 }
 
+function normalizeBetaRequest(body) {
+  const input = body && typeof body === 'object' ? body : {}
+  const url = validHttpUrl(input.url)
+  if (!url) return { value: {}, error: 'url must be a valid http(s) URL' }
+  if (url.length > 2048) return { value: {}, error: 'url is too long (max 2048 chars)' }
+  const kind = input.kind ?? 'status'
+  if (kind !== 'status' && kind !== 'change') return { value: {}, error: "kind must be 'status' or 'change'" }
+  const rawInterval = input.interval_seconds ?? input.intervalSeconds ?? 300
+  if (typeof rawInterval !== 'number' || !Number.isFinite(rawInterval)) return { value: {}, error: 'interval_seconds must be a number' }
+  let name = ''
+  if (typeof input.name === 'string' && input.name.trim()) {
+    if (input.name.trim().length > 120) return { value: {}, error: 'name is too long (max 120 chars)' }
+    name = input.name.trim()
+  } else {
+    name = new URL(url).hostname
+  }
+  const contactRaw = typeof input.contact === 'string' ? input.contact.trim() : ''
+  if (contactRaw.length > 120) return { value: {}, error: 'contact is too long (max 120 chars)' }
+  const contactUrl = contactRaw ? validHttpUrl(contactRaw) : null
+  return {
+    value: {
+      name: '[beta] ' + name,
+      url,
+      kind,
+      intervalSeconds: Math.min(86400, Math.max(300, Math.round(rawInterval))),
+      enabled: true,
+      alertUrl: contactUrl ?? '',
+      ...(contactRaw ? { contact: contactRaw } : {}),
+    },
+  }
+}
+
+const betaHits = new Map()
+function checkBetaRateLimit(key, now = Date.now()) {
+  const windowStart = now - 3600000
+  const hits = (betaHits.get(key) ?? []).filter((t) => t > windowStart)
+  if (hits.length >= 5) { betaHits.set(key, hits); return false }
+  hits.push(now)
+  betaHits.set(key, hits)
+  return true
+}
+
 async function listWatchRecords() { const d = await readWatches(); return [...d.watches].reverse() }
 async function getWatchById(id) { const d = await readWatches(); return d.watches.find((w) => w.id === id) ?? null }
 async function createWatchRecord(input) {
@@ -173,6 +248,7 @@ async function createWatchRecord(input) {
   const w = {
     id: `watch_${randomUUID()}`, name: input.name, url: input.url, kind: input.kind,
     intervalSeconds: input.intervalSeconds, enabled: input.enabled, alertUrl: input.alertUrl,
+    ...(input.contact ? { contact: input.contact } : {}),
     createdAt: now, updatedAt: now, nextCheckAt: now, lastCheckedAt: null,
     lastStatusCode: null, lastHash: null, lastState: 'unknown', lastChangeAt: null,
     lastError: null, lastDurationMs: null, consecutiveFailures: 0, events: []
@@ -283,11 +359,25 @@ async function runWatchCheck(id) {
     })
   } finally { watchInFlight.delete(id) }
 }
+const LAN_SCAN_INTERVAL_MS = Math.max(60, Number(process.env.AI_HELPER_LAN_SCAN_SECONDS || 21600)) * 1000
+async function maybeScheduleLanScan() {
+  if (process.env.AI_HELPER_LAN_SCAN_DISABLED === '1') return
+  const nodeId = process.env.AI_HELPER_LAN_NODE_ID || null
+  const data = await readHub()
+  const last = [...data.tasks].reverse().find((t) => t.intent === 'lan_scan' && (!nodeId || t.node_id === nodeId || t.assignedNodeId === nodeId))
+  if (last && Date.now() - Date.parse(last.createdAt) < LAN_SCAN_INTERVAL_MS) return
+  const t = {
+    id: `task_${randomUUID()}`, command: 'intent:lan_scan', intent: 'lan_scan', timeout_seconds: 180,
+    requires: [], node_id: nodeId, status: 'queued', createdAt: new Date().toISOString(),
+    assignedNodeId: null, assignedAt: null, finishedAt: null,
+  }
+  await mutate((d) => { d.tasks.push(t) })
+}
 let watchTimer = null, watchSchedulerRunning = false
 async function runDueWatchChecks() {
   if (watchSchedulerRunning) return
   watchSchedulerRunning = true
-  try { const d = await readWatches(); const now = Date.now(); for (const w of d.watches) { if (w.enabled && Date.parse(w.nextCheckAt) <= now) { try { await runWatchCheck(w.id) } catch (e) { console.error('[watchtower] check failed', w.id, e) } } } } finally { watchSchedulerRunning = false }
+  try { const d = await readWatches(); const now = Date.now(); for (const w of d.watches) { if (w.enabled && Date.parse(w.nextCheckAt) <= now) { try { await runWatchCheck(w.id) } catch (e) { console.error('[watchtower] check failed', w.id, e) } } } try { await maybeScheduleLanScan() } catch (e) { console.error('[watchtower] lan scan scheduling failed', e) } } finally { watchSchedulerRunning = false }
 }
 function startWatchScheduler() {
   if (watchTimer) return
@@ -398,14 +488,30 @@ async function handle(req, res) {
   if (route === 'POST /api/tasks') {
     requireAdmin(req)
     const body = await readBody(req)
-    if (typeof body?.command !== 'string' || !body.command.trim()) throw httpError(400, 'command required')
-    if (body.command.length > 4000) throw httpError(400, 'command too long')
+    const intent = typeof body?.intent === 'string' && /^[a-z][a-z_]*$/.test(body.intent) && body.intent.length <= 40 ? body.intent : undefined
+    if (body?.intent !== undefined && !intent) throw httpError(400, 'intent must match ^[a-z][a-z_]*$ (max 40 chars)')
+    let intentParams
+    if (body?.params !== undefined) {
+      if (typeof body.params !== 'object' || body.params === null || Array.isArray(body.params)) throw httpError(400, 'params must be an object of strings')
+      const entries = Object.entries(body.params)
+      if (entries.length > 8) throw httpError(400, 'params allows at most 8 entries')
+      intentParams = {}
+      for (const [key, value] of entries) {
+        if (!/^[a-z_]+$/.test(key) || typeof value !== 'string' || value.length > 500) throw httpError(400, 'params keys must match ^[a-z_]+$ and values be strings <= 500 chars')
+        intentParams[key] = value
+      }
+    }
+    if (!intent && (typeof body?.command !== 'string' || !body.command.trim())) throw httpError(400, 'command or intent required')
+    if (typeof body?.command === 'string' && body.command.length > 4000) throw httpError(400, 'command too long')
     const requires = Array.isArray(body.requires) ? body.requires.filter((c) => typeof c === 'string' && /^[A-Za-z0-9._-]+$/.test(c)) : []
     const nodeId = typeof body.node_id === 'string' && body.node_id ? body.node_id : null
     if (nodeId) { const d = await readHub(); if (!d.nodes.some((n) => n.id === nodeId)) throw httpError(404, 'Node not found: ' + nodeId) }
     const timeout = typeof body.timeout_seconds === 'number' ? Math.min(600, Math.max(1, Math.floor(body.timeout_seconds))) : 30
     const t = {
-      id: `task_${randomUUID()}`, command: body.command.trim(), timeout_seconds: timeout,
+      id: `task_${randomUUID()}`, command: intent ? `intent:${intent}` : body.command.trim(),
+      ...(intent ? { intent } : {}),
+      ...(intentParams && Object.keys(intentParams).length > 0 ? { params: intentParams } : {}),
+      timeout_seconds: timeout,
       ...(typeof body.step_id === 'string' ? { step_id: body.step_id } : {}),
       ...(typeof body.project_id === 'string' ? { project_id: body.project_id } : {}),
       requires, node_id: nodeId, status: 'queued', createdAt: new Date().toISOString(),
@@ -418,6 +524,20 @@ async function handle(req, res) {
     requireAdmin(req)
     startWatchScheduler()
     return sendJson(res, 200, { watches: await listWatchRecords() })
+  }
+  if (route === 'POST /api/watchtower/request') {
+    const forwarded = (req.headers['x-forwarded-for'] ?? '').split(',')[0].trim()
+    const clientKey = forwarded || req.headers['x-real-ip'] || 'unknown'
+    if (!checkBetaRateLimit(clientKey)) throw httpError(429, 'Beta rate limit reached — try again in an hour')
+    const body = await readBody(req)
+    const { value, error } = normalizeBetaRequest(body)
+    if (error) throw httpError(400, error)
+    const existingBeta = (await listWatchRecords()).filter((w) => w.contact !== undefined).length
+    if (existingBeta >= 100) throw httpError(429, 'Beta is full right now — check back soon')
+    const w = await createWatchRecord({ name: value.name, url: value.url, kind: value.kind ?? 'status', intervalSeconds: value.intervalSeconds ?? 300, enabled: true, alertUrl: value.alertUrl ?? '', contact: value.contact })
+    startWatchScheduler()
+    runWatchCheck(w.id).catch((e) => console.error('[watchtower] beta initial check failed', e))
+    return sendJson(res, 201, { watch: w })
   }
   if (route === 'POST /api/watchtower') {
     requireAdmin(req)

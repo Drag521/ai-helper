@@ -27,6 +27,21 @@
 <div class="container">
   <h1>[!] WATCHTOWER</h1>
   <a href="/" class="btn secondary">← Back</a>
+  <div class="card section" style="border-style:dashed">
+    <h2>Beta — Request a Watch</h2>
+    <div style="color:#4a7a4a; font-size:12px; line-height:1.6; margin-bottom:10px">No account needed. Checked at least every 5 minutes. Put a webhook URL in Contact for automatic alerts, or leave a handle/email for follow-up.</div>
+    <label class="label">URL to watch</label>
+    <input type="text" id="betaUrl" class="input" placeholder="https://your-site.example">
+    <label class="label">Type</label>
+    <select id="betaKind" class="input" style="padding:6px; background:#181818; color:#33ff33; border:1px solid rgba(51,255,51,0.18);">
+      <option value="status">Status only</option>
+      <option value="change">Status + content changes</option>
+    </select>
+    <label class="label">Contact (webhook URL, email, or handle — optional)</label>
+    <input type="text" id="betaContact" class="input" placeholder="you@example.com or https://hooks…">
+    <button class="btn" onclick="requestBetaWatch()">Request Beta Watch</button>
+    <div id="betaResult" class="status" style="margin-top:10px;"></div>
+  </div>
   <div class="card section">
     <h2>Watched Sites</h2>
     <div id="watchesList" class="status">Loading watches...</div>
@@ -46,9 +61,20 @@ async function loadWatches() {
       <span style="color:#33ff33;font-weight:700">${w.name}</span>
       <span class="badge ${w.lastState === 'up' ? 'up' : w.lastState === 'down' ? 'down' : 'unknown'}">${w.lastState || 'unknown'}</span>
       <div style="color:#4a7a4a; font-size:11px; margin-top:4px">${w.url}</div>
-      <div style="color:#4a7a4a; font-size:11px">Last: ${w.lastStatusCode ? w.lastStatusCode : '—'} · ${w.consecutiveFailures > 0 ? w.consecutiveFailures + ' fails' : 'ok'}</div>
+      <div style="color:#4a7a4a; font-size:11px">Last: ${w.lastStatusCode ? w.lastStatusCode : '—'} · ${w.consecutiveFailures > 0 ? w.consecutiveFailures + ' fails' : 'ok'}${w.contact ? ' · contact: ' + w.contact : ''}</div>
     </div>
   `).join('')
+}
+async function requestBetaWatch() {
+  const result = document.getElementById('betaResult')
+  const url = document.getElementById('betaUrl').value.trim()
+  const kind = document.getElementById('betaKind').value
+  const contact = document.getElementById('betaContact').value.trim()
+  if (!url) { result.textContent = 'Enter a URL first'; return }
+  const res = await fetch('/api/watchtower/request', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ url, kind, contact }) })
+  const json = await res.json().catch(() => ({}))
+  result.textContent = json.watch ? 'Watch requested: ' + json.watch.name : (json.error || ('HTTP ' + res.status))
+  if (json.watch) loadWatches()
 }
 loadWatches()
 </script>

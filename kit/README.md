@@ -5,18 +5,22 @@ server. No root, no paid services, no cloud account required.
 
 ## What's inside
 
-- `hub/server.mjs` — the hub: registers devices ("nodes"), tracks what each
-  can do, queues tasks, collects results. One dependency-free Node file.
+- `hub/server.mjs` + `hub/pages/` — the hub: registers devices ("nodes"), tracks what each
+  can do, queues tasks, collects results, and serves a terminal-style
+  dashboard (Terminal / Nodes / Watchtower / Config / Logs) in any mobile
+  browser. Dependency-free Node only.
 - `agent/ai-helper-agent.mjs` — the roaming node agent: runs on a device,
   advertises its OS/shell/commands, executes queued tasks locally under a
   safety allowlist, reports results. Also one dependency-free Node file.
+- `agent/bluesky-digest.mjs` — optional poster that publishes live hub
+  status digests to Bluesky (smart: varies wording, skips unchanged posts).
 - `docs/TERMUX.md` — complete Termux-on-Android setup: install, first run,
   keep-alive settings, auto-start on boot, Tailscale private access,
   troubleshooting.
 - `docs/ARCHITECTURE.md` — how the whole chameleon design works (plain
   English first, technical spec after).
 - `examples/tasks.md` — copy-paste task cookbook (system info, storage,
-  battery, spoken notifications, directed tasks…).
+  battery, spoken notifications, intent tasks, directed tasks…).
 
 ## Requirements
 
@@ -35,15 +39,16 @@ installs, no npm dependencies, nothing to compile.
 node hub/server.mjs
 
 # Terminal 2 — this phone as its own first node
-node agent/ai-helper-agent.mjs --hub http://127.0.0.1:13000 --name this-phone
+node agent/ai-helper-agent.mjs --hub http://127.0.0.1:13002 --name this-phone
 ```
 
-Then queue work from anywhere:
+Then open the dashboard in any phone browser (`http://127.0.0.1:13002/`),
+or queue work from anywhere:
 
 ```bash
-curl -s -X POST localhost:13000/api/tasks -H 'Content-Type: application/json' \
+curl -s -X POST localhost:13002/api/tasks -H 'Content-Type: application/json' \
   -d '{"command":"echo hello from the hub","requires":["sh"]}'
-curl -s localhost:13000/api/tasks    # status flips queued -> success
+curl -s localhost:13002/api/tasks    # status flips queued -> success
 ```
 
 Full walkthrough (keep-alive, battery settings, boot auto-start, Tailscale):

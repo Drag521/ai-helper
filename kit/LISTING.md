@@ -1,7 +1,7 @@
 # Gumroad listing — copy/paste pack (seller-only, not shipped to buyers)
 
 ## Product essentials
-- Price: **$12 launch** (anchor at $19 later once reviews exist)
+- Price: **$12 founding launch (v0.2)** — raise to $19 after first reviews/sales; v0.2 adds dashboard, intents, Watchtower beta, poster
 - Name: `Pocket Server Kit — Turn an Android Phone into a 24/7 Automation Hub`
 - Tags: `termux, android, self-hosted, home-lab, automation, raspberry-pi-alternative, no-root`
 

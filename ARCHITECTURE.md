@@ -172,6 +172,7 @@ allow requests (local/trusted mode) — set it before exposing the hub.
 | `GET/POST /api/watchtower` | admin | List / create watches (`{name, url, kind?, interval_seconds?, alert_url?, enabled?}`) |
 | `GET/PATCH/DELETE /api/watchtower/:id` | admin | Read / update / delete one watch |
 | `POST /api/watchtower/:id/check` | admin | Run one check now → updated watch |
+| `POST /api/watchtower/request` | **public beta** | Request a beta watch `{url, kind?, interval_seconds?, contact?}` — rate-limited (5/IP/hour), capped at 100 beta watches, interval clamped ≥300s, name prefixed `[beta] `, webhook contact used as `alertUrl`, other contacts stored on the record |
 
 Task assignment rule (poll): oldest `queued` task where
 `node_id === null || node_id === me`, **and** every entry of `requires`
@@ -227,6 +228,12 @@ untrusted users.
   execute + report; Nodes UI.
 - [x] **Phase 2.5** — Watchtower: hub-side scheduled status/content checks
   with transition-only webhook alerts; Next + micro-hub; Watchtower UI.
+- [x] **Phase 3 lite** — Intent tasks: `{intent, params}` on tasks; the agent
+  resolves locally (`battery_status`, `storage_report`, `announce{text}`,
+  `wifi_status`, `lan_scan`) and reports `unsupported` (exit 501) when the
+  underlying command is missing. `lan_scan` ping-sweeps the node's own /24,
+  diffs against a local baseline (`~/.ai-helper-lan-baseline.json`), and
+  flags new devices — own-network use only, no root required.
 - [ ] **Phase 3** — Intents: replace raw command strings with capability-
   tagged operations (`check_disk`, `adb_devices`, …) mapped per-platform in
   the agent (`lib/projects.ts` plans become intent lists). Node picks the

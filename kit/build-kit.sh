@@ -13,10 +13,12 @@ STAGE="$ROOT/dist/ai-helper-phone-kit"
 OUT="$ROOT/dist/ai-helper-phone-kit.tar.gz"
 
 rm -rf "$ROOT/dist"
-mkdir -p "$STAGE/hub" "$STAGE/agent" "$STAGE/docs" "$STAGE/examples"
+mkdir -p "$STAGE/hub/pages" "$STAGE/agent" "$STAGE/docs" "$STAGE/examples"
 
 cp "$ROOT/hub/server.mjs" "$STAGE/hub/server.mjs"
+cp "$ROOT/hub/pages"/*.html "$STAGE/hub/pages/"
 cp "$ROOT/agent/ai-helper-agent.mjs" "$STAGE/agent/ai-helper-agent.mjs"
+cp "$ROOT/agent/bluesky-digest.mjs" "$STAGE/agent/bluesky-digest.mjs"
 cp "$ROOT/TERMUX.md" "$STAGE/docs/TERMUX.md"
 cp "$ROOT/ARCHITECTURE.md" "$STAGE/docs/ARCHITECTURE.md"
 cp "$ROOT/kit/README.md" "$STAGE/README.md"

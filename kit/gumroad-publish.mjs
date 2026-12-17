@@ -40,8 +40,10 @@ const DESCRIPTION_HTML = [
   '<p>Most of us have a retired Android phone sitting in a drawer. This kit turns it into a pocket server: a little chameleon hub that coordinates tasks across your devices — checking systems, watching batteries, running scripts, speaking up when work is done — all for $0/month.</p>',
   '<p><strong>What is inside:</strong></p>',
   '<ul>',
-  '<li><strong>Micro-hub</strong> (hub/server.mjs) — registers your devices, tracks what each one can do, queues tasks, and collects results. One file, zero dependencies.</li>',
-  '<li><strong>Roaming agent</strong> (agent/ai-helper-agent.mjs) — runs on any device with Node.js, advertises its capabilities (OS, shell, available commands), and executes tasks locally under a safety allowlist.</li>',
+  '<li><strong>Micro-hub + dashboard</strong> (hub/server.mjs + hub/pages/) — registers devices, queues tasks, collects results, serves a terminal-style web dashboard (Terminal / Nodes / Watchtower / Config / Logs) in any phone browser. Zero dependencies.</li>',
+  '<li><strong>Roaming agent</strong> (agent/ai-helper-agent.mjs) — runs on any device with Node.js, advertises its capabilities, executes tasks locally under a safety allowlist, and resolves intent tasks (battery_status, storage_report, announce) to the right local command.</li>',
+  '<li><strong>Watchtower</strong> — scheduled up/down + content-change website watches with transition-only webhook alerts, plus a public beta request form.</li>',
+  '<li><strong>Bluesky digest poster</strong> (agent/bluesky-digest.mjs) — optional smart status posts from your hub (varies wording, skips unchanged posts).</li>',
   '<li><strong>Complete Termux runbook</strong> — install, first run, keep-alive/battery settings, auto-start on boot, private Tailscale access, troubleshooting.</li>',
   '<li><strong>Architecture guide</strong> — the whole design in plain English plus a technical spec.</li>',
   '<li><strong>Task cookbook</strong> — copy-paste examples: system info, storage, battery reports, spoken notifications, capability-gated and device-targeted tasks.</li>',
@@ -126,11 +128,17 @@ async function getProduct(id) {
   return asProduct(await api(`/products/${id}`))
 }
 
-function attachedFileNames(product) {
-  const names = []
-  for (const f of product?.files ?? []) names.push(f.name || f.file_name || '')
-  if (product?.file_info?.name) names.push(product.file_info.name)
-  return names.filter(Boolean)
+function attachedFiles(product) {
+  const files = []
+  for (const f of product?.files ?? []) {
+    const name = f.name || f.file_name || ''
+    const size = typeof f.file_size === 'number' ? f.file_size : typeof f.size === 'number' ? f.size : null
+    if (name) files.push({ name, size })
+  }
+  if (product?.file_info?.name) {
+    files.push({ name: product.file_info.name, size: typeof product.file_info.size === 'number' ? product.file_info.size : null })
+  }
+  return files
 }
 
 async function uploadFile(filePath) {
@@ -236,9 +244,11 @@ async function main() {
   console.log('[3/8] Checking attached files...')
   product = await getProduct(id)
   const filename = path.basename(args.file)
-  if (attachedFileNames(product).some((n) => n.includes(filename))) {
-    console.log('  kit file already attached — skipping upload')
+  const existingFile = attachedFiles(product).find((f) => f.name.includes(filename))
+  if (existingFile && existingFile.size !== null && existingFile.size === fileStat.size) {
+    console.log('  kit file already attached with matching size — skipping upload')
   } else {
+    if (existingFile) console.log('  kit file exists but size differs (new version) — replacing via upload + attach')
     console.log('[4/8] Uploading kit file...')
     const { fileUrl } = await uploadFile(args.file)
     console.log('[5/8] Attaching file to product...')
@@ -250,7 +260,7 @@ async function main() {
     for (let i = 0; i < 12; i++) {
       await new Promise((r) => setTimeout(r, 5000))
       product = await getProduct(id)
-      if (attachedFileNames(product).length > 0) break
+      if (attachedFiles(product).length > 0) break
     }
   }
 
