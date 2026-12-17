@@ -1,0 +1,40 @@
+# AI Helper — micro-hub service for an always-on host (free VPS, Pi, spare box).
+#
+# This runs the dependency-free micro-hub (hub/server.mjs) under systemd as a
+# SYSTEM service: no pnpm, no Next/SWC build, no node_modules — just Node +
+# one file. Ideal for a small free VPS (e.g. the AlaVPS free tier: 2 vCPU /
+# 8 GB / 128 GB NVMe). The phone becomes a thin *node* that polls this hub.
+#
+# Quick deploy (see VPS.md):
+#   sudo bash public/scripts/vps-deploy.sh
+#
+# By hand:
+#   cp systemd/ai-helper-hub.service /etc/systemd/system/
+#   # create /etc/ai-helper/hub.env  (PORT, AI_HELPER_HUB_FILE, AI_HELPER_HUB_TOKEN), chmod 600
+#   systemctl daemon-reload && systemctl enable --now ai-helper-hub.service
+#
+# Secrets live in /etc/ai-helper/hub.env (chmod 600) — never in this unit.
+# /opt/ai-helper is the default repo path; vps-deploy.sh renders this unit with
+# your actual path when the repo lives elsewhere.
+
+[Unit]
+Description=AI Helper micro-hub (always-on hub)
+Documentation=file:///opt/ai-helper/VPS.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/ai-helper
+ExecStart=/usr/bin/env node /opt/ai-helper/hub/server.mjs
+EnvironmentFile=/etc/ai-helper/hub.env
+Restart=on-failure
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
+# Keep footprint small on a free VPS
+CPUQuota=60%
+MemoryMax=1G
+
+[Install]
+WantedBy=multi-user.target

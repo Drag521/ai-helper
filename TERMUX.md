@@ -94,6 +94,17 @@ nodes' agents at that URL.
 > would execute). Nodes still authenticate with their own tokens either way.
 > Admin calls then need the header `-H "x-hub-token: a-long-random-secret"`.
 
+## 6. Or: put the hub on a VPS instead (always-on)
+
+If you want a hub that never dies with the phone's battery/data, run it on a
+free VPS (e.g. the AlaVPS free tier) and make this phone just a *node*. The
+micro-hub runs under systemd there with **no build step**. Full guide:
+[`VPS.md`](VPS.md). In one line, on the phone:
+
+```bash
+node agent/ai-helper-agent.mjs --hub http://<vps-tailscale-ip>:13000 --name this-phone --register
+```
+
 ## Troubleshooting
 
 - **Port already in use** — another hub is running; find it with

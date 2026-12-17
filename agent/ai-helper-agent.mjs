@@ -17,10 +17,21 @@
 //      AI_HELPER_MODE=A|B (default B = block destructive commands),
 //      AI_HELPER_SHELL (force a specific shell path).
 //
+// Assistant (local LLM) env — when set, the agent advertises the
+// assistant_* intents to the hub and can answer natural-language tasks
+// with a local model (Ollama / llama-server / LM Studio):
+//   AI_HELPER_MODEL_ENDPOINT  OpenAI-compatible base URL (e.g. http://127.0.0.1:11434/v1)
+//   AI_HELPER_MODEL_NAME      model id (default "assistant"; Ollama: "llama3.2:1b")
+//   AI_HELPER_MODEL_DIR       path to weights (llama.cpp mode; endpoint mode preferred)
+//   AI_HELPER_PERSONA_DIR     default ~/ai-helper/assistant/persona
+//   AI_HELPER_MEMORY_DIR      default ~/ai-helper/assistant/memory
+//   AI_HELPER_SKILLS_DIR      default ~/ai-helper/assistant/skills
+//   AI_HELPER_MODEL_MAX_TOKENS (default 512)
+//
 // See ARCHITECTURE.md for the full design.
 import http from 'http'
 import https from 'https'
-import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync } from 'fs'
+import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync, readdirSync, appendFileSync, statSync } from 'fs'
 import { homedir, hostname, release, networkInterfaces } from 'os'
 import { reverse as dnsReverse } from 'dns/promises'
 import path from 'path'
@@ -32,6 +43,18 @@ export const DETECTED_COMMANDS = [
   'brew', 'docker', 'git', 'node', 'pnpm', 'npm', 'curl', 'wget', 'python3',
   'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
   'ping', 'termux-wifi-connectioninfo', 'termux-contact-list',
+]
+
+// Assistant (local LLM) capabilities — these are *intents* (not shell
+// commands). The agent exposes them when AI_HELPER_MODEL_DIR or
+// AI_HELPER_MODEL_ENDPOINT are set, so the hub's node registry can route
+// assistant_* tasks only to nodes that actually have a brain.
+export const ASSISTANT_INTENTS = [
+  'assistant_ask',        // natural-language question → local model answer
+  'assistant_status',     // model endpoint reachable? persona + memory present?
+  'assistant_summarize',  // summarize a file or a task result
+  'assistant_plan',       // produce a 3-option plan for a goal (quick/balanced/robust)
+  'assistant_auditor',    // self-audit: scan persona, memory, goals for inconsistencies
 ]
 
 // Same philosophy as the hub's /api/run-step allowlist. The node enforces
@@ -56,6 +79,14 @@ const ALLOWLIST_PREFIXES = [
   'pkg install', 'pkg update',
   'termux-battery-status', 'termux-battery-info', 'termux-tts-speak', 'termux-location',
   'ping', 'termux-wifi-connectioninfo', 'termux-contact-list',
+  // Local LLM / assistant (llama.cpp, Ollama, python inference)
+  'llama', 'llama-server', 'llama-cli', 'llama-bench',
+  'ollama',
+  'python3 -m llama_cpp',
+  // Note: AI_HELPER_* env vars are NOT shell commands — they are read in-
+  // process by the assistant intents (assistant_ask/plan/etc) when the agent
+  // starts. Do not add them to ALLOWLIST_PREFIXES; a command like
+  // "echo $AI_HELPER_MODEL_DIR" would not match them as prefixes anyway.
 ]
 
 const DESTRUCTIVE_PREFIXES = [
@@ -115,7 +146,7 @@ export function resolveShellPath() {
 }
 
 export function detectCapabilities() {
-  return {
+  const caps = {
     platform: process.platform,
     arch: process.arch,
     osRelease: release(),
@@ -124,6 +155,19 @@ export function detectCapabilities() {
     shell: resolveShellPath(),
     commands: DETECTED_COMMANDS.filter(commandExists),
   }
+  // Assistant (local LLM) — advertised only when a brain is configured.
+  const modelDir = process.env.AI_HELPER_MODEL_DIR
+  const modelEndpoint = process.env.AI_HELPER_MODEL_ENDPOINT
+  if (modelDir || modelEndpoint) {
+    caps.assistant = {
+      intents: ASSISTANT_INTENTS,
+      model_dir: modelDir || null,
+      model_endpoint: modelEndpoint || null,
+      persona_dir: process.env.AI_HELPER_PERSONA_DIR || null,
+      memory_dir: process.env.AI_HELPER_MEMORY_DIR || null,
+    }
+  }
+  return caps
 }
 
 // ── Config (~/.ai-helper-agent.json, mode 0600) ──────────────────
@@ -263,9 +307,240 @@ function resolveIntent(task) {
       const command = engine ? `termux-tts-speak -e ${engine} ${quoted}` : `termux-tts-speak ${quoted}`
       return { ok: true, command, needs: 'termux-tts-speak' }
     }
+    // ── Assistant (local LLM) intents ─────────────────────────────────
+    // These need a model endpoint (Ollama / llama.cpp / LLMC / local OpenAI
+    // compatible) or a model directory with weights. They run in-process
+    // (no shell), so they're `internal` and not subject to the allowlist.
+    case 'assistant_ask':
+      return { ok: true, internal: 'assistant_ask', needs: 'assistant' }
+    case 'assistant_status':
+      return { ok: true, internal: 'assistant_status', needs: 'assistant' }
+    case 'assistant_summarize':
+      return { ok: true, internal: 'assistant_summarize', needs: 'assistant' }
+    case 'assistant_plan':
+      return { ok: true, internal: 'assistant_plan', needs: 'assistant' }
+    case 'assistant_auditor':
+      return { ok: true, internal: 'assistant_auditor', needs: 'assistant' }
     default:
       return { ok: false, reason: `Unknown intent: ${task.intent}` }
   }
+}
+
+// ── Assistant (local LLM) runtime ─────────────────────────────────
+// The agent can optionally host a local LLM. Two modes:
+//   1. Endpoint: AI_HELPER_MODEL_ENDPOINT=http://127.0.0.1:11434
+//      (Ollama / llama-server / LM Studio / anything OpenAI-compatible)
+//   2. Directory: AI_HELPER_MODEL_DIR=/path/to/weights (llama.cpp on-device)
+// Persona + memory are injected from the configured dirs (default to
+// ~/ai-helper/assistant/persona and .../memory) so the model's output is
+// shaped by what the user writes.
+
+function assistantContext() {
+  const out = { persona: '', memory: '', skills: [] }
+  const personaDir = process.env.AI_HELPER_PERSONA_DIR
+  const memoryDir = process.env.AI_HELPER_MEMORY_DIR
+  const skillsDir = process.env.AI_HELPER_SKILLS_DIR
+  if (personaDir) {
+    for (const f of ['core.md', 'goals.md']) {
+      try { out.persona += `--- persona/${f} ---\n` + readFileSync(path.join(personaDir, f), 'utf-8') + '\n\n' } catch { /* missing */ }
+    }
+  }
+  if (memoryDir) {
+    try {
+      const log = path.join(memoryDir, 'log.md')
+      if (existsSync(log)) out.memory = `--- memory/log.md ---\n` + readFileSync(log, 'utf-8').slice(-20000)
+    } catch { /* ignore */ }
+  }
+  if (skillsDir) {
+    try {
+      for (const entry of readdirSync(skillsDir)) {
+        if (entry.endsWith('.md')) out.skills.push(entry)
+      }
+    } catch { /* no skills dir */ }
+  }
+  return out
+}
+
+function assistantModel() {
+  const endpoint = process.env.AI_HELPER_MODEL_ENDPOINT
+  const modelDir = process.env.AI_HELPER_MODEL_DIR
+  const model = process.env.AI_HELPER_MODEL_NAME || 'assistant'
+  return { endpoint, modelDir, model, ready: !!(endpoint || modelDir) }
+}
+
+async function assistantComplete(system, user, timeoutMs = 60_000) {
+  const m = assistantModel()
+  if (!m.ready) {
+    return {
+      ok: false,
+      reason: 'No model configured. Set AI_HELPER_MODEL_ENDPOINT (OpenAI-compatible, e.g. Ollama at http://127.0.0.1:11434/v1) or AI_HELPER_MODEL_DIR (weights for llama.cpp).',
+    }
+  }
+  // Endpoint mode: OpenAI-compatible /chat/completions
+  if (m.endpoint) {
+    try {
+      const { status, json } = await hubRequestCompat(m.endpoint, '/chat/completions', {
+        model: m.model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        stream: false,
+        max_tokens: Number(process.env.AI_HELPER_MODEL_MAX_TOKENS || 512),
+      }, timeoutMs)
+      if (status !== 200) return { ok: false, reason: `model endpoint HTTP ${status}: ${JSON.stringify(json).slice(0, 300)}` }
+      const text = json?.choices?.[0]?.message?.content ?? ''
+      if (!text) return { ok: false, reason: 'model returned empty completion' }
+      return { ok: true, text, source: `endpoint:${m.endpoint}` }
+    } catch (err) {
+      return { ok: false, reason: `model endpoint error: ${err?.message ?? err}` }
+    }
+  }
+  // Directory mode: shell out to llama.cpp if present (future)
+  return {
+    ok: false,
+    reason: `AI_HELPER_MODEL_DIR set (${m.modelDir}) but llama.cpp is not wired yet. For now use AI_HELPER_MODEL_ENDPOINT (Ollama / llama-server / LM Studio).`,
+  }
+}
+
+// Minimal OpenAI-compatible client (no dep, http only)
+function hubRequestCompat(base, p, body, timeoutMs = 60_000) {
+  return new Promise((resolve) => {
+    let url
+    try { url = new URL(base + p) } catch {
+      resolve({ status: 0, json: { error: 'bad endpoint URL' } }); return
+    }
+    const transport = url.protocol === 'https:' ? https : http
+    const payload = JSON.stringify(body)
+    const req = transport.request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) },
+    }, (res) => {
+      let data = ''
+      res.setEncoding('utf-8')
+      res.on('data', (c) => { data += c })
+      res.on('end', () => {
+        let json = null
+        try { json = data ? JSON.parse(data) : null } catch { /* keep raw */ }
+        resolve({ status: res.statusCode, json: json ?? { raw: data.slice(0, 500) } })
+      })
+    })
+    req.on('error', (err) => resolve({ status: 0, json: { error: err?.message ?? String(err) } }))
+    req.setTimeout(timeoutMs, () => { req.destroy(); resolve({ status: 0, json: { error: 'timeout' } }) })
+    req.write(payload)
+    req.end()
+  })
+}
+
+function assistantSystemPrompt(ctx) {
+  return [
+    'You are a personal assistant running locally on the user\'s hardware.',
+    'Be honest about uncertainty. Verify before you claim. Keep answers compact.',
+    '',
+    '=== PERSONA ===',
+    ctx.persona || '(no persona loaded)',
+    '=== RECENT MEMORY ===',
+    ctx.memory || '(no memory loaded)',
+  ].join('\n')
+}
+
+async function runAssistantAsk(task, started) {
+  const params = task.params ?? {}
+  const question = String(params.question ?? '').slice(0, 4000)
+  if (!question) {
+    return { id: task.id, status: 'fail', exit_code: 400, stdout: '', stderr: 'assistant_ask requires params.question', duration_ms: Date.now() - started }
+  }
+  const ctx = assistantContext()
+  const r = await assistantComplete(assistantSystemPrompt(ctx), question)
+  if (!r.ok) {
+    return { id: task.id, status: 'fail', exit_code: 501, stdout: '', stderr: r.reason, duration_ms: Date.now() - started }
+  }
+  // Append to memory log (best-effort)
+  const memoryDir = process.env.AI_HELPER_MEMORY_DIR
+  if (memoryDir) {
+    try {
+      const logPath = path.join(memoryDir, 'log.md')
+      const stamp = new Date().toISOString()
+      const entry = `\n## [${stamp}] ask\nQ: ${question}\nA: ${r.text}\n`
+      appendFileSync(logPath, entry)
+    } catch { /* ignore */ }
+  }
+  return {
+    id: task.id, status: 'success', exit_code: 0,
+    stdout: r.text, stderr: '', duration_ms: Date.now() - started,
+  }
+}
+
+async function runAssistantStatus(_task, started) {
+  const m = assistantModel()
+  const ctx = assistantContext()
+  const report = {
+    model_endpoint: m.endpoint,
+    model_dir: m.modelDir,
+    model_name: m.model,
+    persona_loaded: !!ctx.persona,
+    memory_loaded: !!ctx.memory,
+    persona_bytes: ctx.persona.length,
+    memory_bytes: ctx.memory.length,
+  }
+  return {
+    id: _task.id, status: 'success', exit_code: 0,
+    stdout: JSON.stringify(report, null, 2), stderr: '', duration_ms: Date.now() - started,
+  }
+}
+
+async function runAssistantSummarize(task, started) {
+  const params = task.params ?? {}
+  const target = String(params.target ?? '').slice(0, 20000)
+  if (!target) {
+    return { id: task.id, status: 'fail', exit_code: 400, stdout: '', stderr: 'assistant_summarize requires params.target (text or file path)', duration_ms: Date.now() - started }
+  }
+  let body = target
+  if (/^[~/.\/]/.test(target) && existsSync(target)) {
+    try { body = readFileSync(target, 'utf-8').slice(0, 20000) } catch { /* fall through */ }
+  }
+  const ctx = assistantContext()
+  const r = await assistantComplete(
+    assistantSystemPrompt(ctx) + '\n\nTask: summarize the provided text in 3 bullets, under 150 words total.',
+    body,
+  )
+  if (!r.ok) return { id: task.id, status: 'fail', exit_code: 501, stdout: '', stderr: r.reason, duration_ms: Date.now() - started }
+  return { id: task.id, status: 'success', exit_code: 0, stdout: r.text, stderr: '', duration_ms: Date.now() - started }
+}
+
+async function runAssistantPlan(task, started) {
+  const params = task.params ?? {}
+  const goal = String(params.goal ?? '').slice(0, 4000)
+  if (!goal) {
+    return { id: task.id, status: 'fail', exit_code: 400, stdout: '', stderr: 'assistant_plan requires params.goal', duration_ms: Date.now() - started }
+  }
+  const ctx = assistantContext()
+  const r = await assistantComplete(
+    assistantSystemPrompt(ctx) + '\n\nTask: for the goal below, propose THREE approaches — (1) quick (ship in <1h), (2) balanced (this week), (3) robust (long-term). For each: name, steps, risks, and one concrete next action. Be concrete, no filler.',
+    goal,
+  )
+  if (!r.ok) return { id: task.id, status: 'fail', exit_code: 501, stdout: '', stderr: r.reason, duration_ms: Date.now() - started }
+  return { id: task.id, status: 'success', exit_code: 0, stdout: r.text, stderr: '', duration_ms: Date.now() - started }
+}
+
+async function runAssistantAuditor(task, started) {
+  const ctx = assistantContext()
+  const m = assistantModel()
+  const prompt = [
+    'You are the self-auditor. Scan the following persona + memory and flag:',
+    '  1. Stale or contradictory goals',
+    '  2. Persona rules that conflict with observed behavior in memory',
+    '  3. Memory entries that are now wrong or outdated',
+    '  4. Skills or watches that are referenced but not present',
+    '  5. Any credential or secret that is accidentally logged',
+    'Be blunt. One line per finding, prefixed [OK], [WARN], or [CRIT].',
+    '',
+    '=== CONTEXT ===',
+    JSON.stringify({ ...ctx, model: m }, null, 2),
+  ].join('\n')
+  const r = await assistantComplete(prompt, 'Audit now.')
+  if (!r.ok) return { id: task.id, status: 'fail', exit_code: 501, stdout: '', stderr: r.reason, duration_ms: Date.now() - started }
+  return { id: task.id, status: 'success', exit_code: 0, stdout: r.text, stderr: '', duration_ms: Date.now() - started }
 }
 
 function lanBaselinePath() {
@@ -499,6 +774,34 @@ async function executeTask(task) {
     if (resolved.internal === 'caller_lookup') {
       return runCallerLookup(task, started)
     }
+    if (resolved.internal === 'lan_scan') {
+      return runLanScan(task, started)
+    }
+    // ── Assistant (local LLM) intents — run in-process, no shell ──────
+    if (resolved.internal === 'assistant') {
+      const m = assistantModel()
+      if (!m.ready) {
+        const r = {
+          id: task.id, status: 'fail', exit_code: 501,
+          stdout: '', stderr: 'no model configured: set AI_HELPER_MODEL_ENDPOINT or AI_HELPER_MODEL_DIR',
+          duration_ms: Date.now() - started,
+        }
+        log(r.stderr)
+        return r
+      }
+      switch (task.intent) {
+        case 'assistant_ask':        return runAssistantAsk(task, started)
+        case 'assistant_status':     return runAssistantStatus(task, started)
+        case 'assistant_summarize':  return runAssistantSummarize(task, started)
+        case 'assistant_plan':       return runAssistantPlan(task, started)
+        case 'assistant_auditor':    return runAssistantAuditor(task, started)
+        default:
+          return {
+            id: task.id, status: 'fail', exit_code: 501,
+            stdout: '', stderr: `assistant intent ${task.intent} not implemented`, duration_ms: Date.now() - started,
+          }
+      }
+    }
     if (!commandExists(resolved.needs)) {
       const reason = `intent ${task.intent} unsupported on this node: ${resolved.needs} not available`
       log(reason)
@@ -506,9 +809,6 @@ async function executeTask(task) {
         id: task.id, status: 'fail', exit_code: 501,
         stdout: '', stderr: `unsupported: ${reason}`, duration_ms: Date.now() - started,
       }
-    }
-    if (resolved.internal === 'lan_scan') {
-      return runLanScan(task, started)
     }
     command = resolved.command
   }
