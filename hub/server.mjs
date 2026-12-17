@@ -49,10 +49,11 @@ async function writeHub(data) {
 
 let chain = Promise.resolve()
 function mutate(fn) {
+  console.log("[MUTATE] start");
   const run = chain.then(async () => {
     const data = await readHub()
     const result = fn(data)
-    await writeHub(data)
+    await writeHub(data); console.log("[MUTATE] wrote hub.json");
     return result
   })
   chain = run.then(() => undefined, () => undefined)
