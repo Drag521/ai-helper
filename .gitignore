@@ -71,3 +71,6 @@ next-env.d.ts
 /hub.json
 /hub.log
 /watchtower.json
+/.runtime/
+/.ai-helper-agent.json
+/.caller-contacts.json

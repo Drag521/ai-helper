@@ -66,15 +66,20 @@ termux-wake-lock                        # in Termux, keeps CPU awake while runni
 ```bash
 #!/data/data/com.termux/files/usr/bin/bash
 termux-wake-lock
-# Stay-alive is essential: when the proot session exits, everything inside
-# it is reaped. The inner sleep loop keeps the tracer parent alive.
-nohup proot-distro login debian -- bash -c 'bash /data/data/com.termux/files/home/ai-helper/hub/start-all.sh; while true; do sleep 3600; done' > ~/boot.log 2>&1 &
+bash /data/data/com.termux/files/home/ai-helper/scripts/ai-helper-start.sh
 ```
 
-`hub/start-all.sh` (in the repo) launches the full Next hub on :13000, the
-agent, and the Bluesky poster loop inside proot-Debian. The micro-hub
+`scripts/ai-helper-start.sh` (host Termux) enters proot-Debian and runs
+`scripts/ai-helper-start-inner.sh`, which launches the full Next hub on
+:13000, the agent, the Bluesky poster loop (if `~/.bluesky.env` is set),
+and the watchdog inside proot. `hub/start-all.sh` is kept as a
+back-compat alias that delegates to the inner starter. The micro-hub
 (`hub/server.mjs`, port 13002) remains a lightweight fallback you can run
 directly in Termux host.
+
+> **Full Next stack via proot?** Follow the step-by-step copy-paste
+> guide: [`TERMUX-PROOT.md`](TERMUX-PROOT.md) (proot install, Node 24 +
+> pnpm inside Debian, first build, credentials, boot auto-start, ops).
 
 ## 5. Reach it from other devices later (Tailscale)
 

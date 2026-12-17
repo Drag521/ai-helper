@@ -1,99 +1,76 @@
-#!/bin/bash
-# AI Helper — Clean shutdown / stop script
-# Reads the master PID file and terminates all components gracefully.
-# Usage: bash ai-helper/scripts/ai-helper-stop.sh
-#
-# What it stops:
-#   - Watchdog (the monitoring loop)
-#   - Agent (Node poller)
-#   - Hub (micro-hub server.mjs)
-# All components receive SIGTERM; wait up to 5s for graceful exit, then SIGKILL.
-
+#!/data/data/com.termux/files/usr/bin/bash
+# AI Helper — Clean shutdown. Works from host Termux OR inside proot-Debian
+# (proot has no PID namespace, so PIDs in .runtime/pids are visible/killable
+# from both sides).
+# Usage:  bash ~/ai-helper/scripts/ai-helper-stop.sh
 set -u
 
-REPO_DIR="${AI_HELPER_REPO_DIR:-$HOME/ai-helper}"
-RUNTIME_DIR="${REPO_DIR}/.runtime"
-PID_FILE="$RUNTIME_DIR/pids/master.pid"
-
-echo "🛑 AI Helper — initiating clean shutdown..."
-
-# ── Helpers (self-contained so stop works standalone) ─────────────
-read_pid() {
-  local name="$1"
-  local pid_file="$RUNTIME_DIR/pids/${name}.pid"
-  if [ -f "$pid_file" ]; then
-    cat "$pid_file"
-  else
-    echo "0"
-  fi
-}
-
-is_alive() {
-  local pid="$1"
-  if [ -z "$pid" ] || [ "$pid" = "0" ]; then
-    return 1
-  fi
-  [ -d "/proc/$pid" ] && [ -f "/proc/$pid/cmdline" ]
-}
-
-# ── Read master PID file ─────────────────────────────────────────
-if [ ! -f "$PID_FILE" ]; then
-  echo "⚠  Master PID file not found: $PID_FILE"
-  echo "   Looking for individual PIDs..."
-  HUB_PID=$(read_pid "hub")
-  AGENT_PID=$(read_pid "agent")
-  WATCHDOG_PID=$(read_pid "watchdog")
+# ── Repo detection (host $HOME=/data/data/.../home; proot $HOME=/root) ──
+if [ -n "${AI_HELPER_REPO_DIR:-}" ] && [ -d "${AI_HELPER_REPO_DIR}/.runtime" ]; then
+  REPO_DIR="$AI_HELPER_REPO_DIR"
+elif [ -d "/data/data/com.termux/files/home/ai-helper/.runtime" ]; then
+  REPO_DIR="/data/data/com.termux/files/home/ai-helper"
+elif [ -d "$HOME/ai-helper/.runtime" ]; then
+  REPO_DIR="$HOME/ai-helper"
 else
-  # Parse master file (format: "hub: 1234")
-  HUB_PID=0; AGENT_PID=0; WATCHDOG_PID=0
-  while IFS=':' read -r key val; do
-    val=$(echo "$val" | xargs)
-    case "$key" in
-      hub)      HUB_PID="$val" ;;
-      agent)    AGENT_PID="$val" ;;
-      watchdog) WATCHDOG_PID="$val" ;;
-    esac
-  done < "$PID_FILE"
+  REPO_DIR="${AI_HELPER_REPO_DIR:-$HOME/ai-helper}"
 fi
+RUNTIME_DIR="${REPO_DIR}/.runtime"
+echo "🛑 AI Helper — stopping stack in $REPO_DIR ..."
 
-# ── Stop each component ──────────────────────────────────────────
-stop_component() {
+read_pid() {
+  local f="$RUNTIME_DIR/pids/$1.pid"
+  if [ -f "$f" ]; then cat "$f"; else echo "0"; fi
+}
+is_alive() {
+  local p="$1"
+  [ -n "$p" ] && [ "$p" != "0" ] && [ -d "/proc/$p" ] && [ -f "/proc/$p/cmdline" ]
+}
+
+# PIDs: master file first ("hub: 1234"), fall back to per-component files.
+HUB_PID=0; AGENT_PID=0; POSTER_PID=0; WATCHDOG_PID=0
+if [ -f "$RUNTIME_DIR/pids/master.pid" ]; then
+  while IFS=':' read -r key val; do
+    val=$(echo "$val" | tr -d ' \r')
+    case "$key" in
+      hub) HUB_PID="$val" ;; agent) AGENT_PID="$val" ;;
+      poster) POSTER_PID="$val" ;; watchdog) WATCHDOG_PID="$val" ;;
+    esac
+  done < "$RUNTIME_DIR/pids/master.pid"
+fi
+[ "$HUB_PID" = "0" ] && HUB_PID="$(read_pid hub)"
+[ "$AGENT_PID" = "0" ] && AGENT_PID="$(read_pid agent)"
+[ "$POSTER_PID" = "0" ] && POSTER_PID="$(read_pid poster)"
+[ "$WATCHDOG_PID" = "0" ] && WATCHDOG_PID="$(read_pid watchdog)"
+WRAPPER_PID="$(read_pid proot-wrapper)"
+
+stop_one() {
   local name="$1" pid="$2"
   if is_alive "$pid"; then
-    echo "▶️  Sending SIGTERM to $name PID=$pid"
-    kill "$pid" 2>/dev/null || true
-    # Wait up to 5s for graceful exit
+    echo "▶️  SIGTERM $name PID=$pid"; kill "$pid" 2>/dev/null || true
     waited=0
-    while is_alive "$pid" && [ "$waited" -lt 5 ]; do
-      sleep 1
-      waited=$((waited + 1))
-    done
-    # If still alive after 5s, force kill
+    while is_alive "$pid" && [ "$waited" -lt 5 ]; do sleep 1; waited=$((waited + 1)); done
     if is_alive "$pid"; then
-      echo "⚠  $name still alive after 5s — forcing SIGKILL"
-      kill -9 "$pid" 2>/dev/null || true
+      echo "⚠  $name still alive after 5s — SIGKILL"; kill -9 "$pid" 2>/dev/null || true
     else
-      echo "✓ $name terminated gracefully"
+      echo "✓ $name stopped"
     fi
   else
-    echo "✓ $name already stopped (PID $pid no longer active)"
+    echo "✓ $name already stopped (PID $pid)"
   fi
 }
 
-# Stop in reverse order: watchdog first, then agent, then hub
-stop_component "watchdog" "$WATCHDOG_PID"
-stop_component "agent" "$AGENT_PID"
-stop_component "hub" "$HUB_PID"
+# Children first, proot wrapper (stay-alive parent) last.
+stop_one "watchdog" "$WATCHDOG_PID"
+stop_one "poster" "$POSTER_PID"
+stop_one "agent" "$AGENT_PID"
+stop_one "hub" "$HUB_PID"
+stop_one "proot-wrapper" "$WRAPPER_PID"
 
-# ── Clean up PID files ───────────────────────────────────────────
-rm -f "$RUNTIME_DIR/pids/master.pid"
-rm -f "$RUNTIME_DIR/pids/hub.pid"
-rm -f "$RUNTIME_DIR/pids/agent.pid"
-rm -f "$RUNTIME_DIR/pids/watchdog.pid"
-
-# ── Optional: clean runtime logs older than 7 days ──────────────
-find "$RUNTIME_DIR/logs" -type f -name "*.log" -mtime +7 -delete 2>/dev/null || true
+rm -f "$RUNTIME_DIR/pids/master.pid" "$RUNTIME_DIR/pids/hub.pid" \
+      "$RUNTIME_DIR/pids/agent.pid" "$RUNTIME_DIR/pids/poster.pid" \
+      "$RUNTIME_DIR/pids/watchdog.pid" "$RUNTIME_DIR/pids/proot-wrapper.pid"
+find "$RUNTIME_DIR/logs" -type f -name '*.log' -mtime +7 -delete 2>/dev/null || true
 
 echo "✓ AI Helper stack fully stopped"
-echo "  PID files removed from: $RUNTIME_DIR/pids/"
-echo "  Status: $RUNTIME_DIR/state/status.json (will be stale, that's ok)"
+echo "  Restart (host Termux): bash $REPO_DIR/scripts/ai-helper-start.sh"

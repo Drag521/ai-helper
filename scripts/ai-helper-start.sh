@@ -1,94 +1,53 @@
-#!/bin/bash
-# AI Helper — proot Debian auto-start entrypoint
-# Launches hub (micro-hub server.mjs), agent (Node poller), and watchdog (self-monitor)
-# All components run detached in the background with PID files.
-# Run from Termux:Boot or a host Linux system that has proot Debian installed.
-
+#!/data/data/com.termux/files/usr/bin/bash
+# AI Helper — HOST Termux entrypoint (run this one).
+# The full Next.js hub can't run in host Termux (no Android SWC binary),
+# so this wrapper launches scripts/ai-helper-start-inner.sh inside
+# proot-Debian and backgrounds the proot session.
+#
+# Usage (host Termux):
+#   bash ~/ai-helper/scripts/ai-helper-start.sh
+# Auto-start: Termux:Boot script calls this same file (see TERMUX-PROOT.md).
 set -u
 
-# ── Runtime constants ────────────────────────────────────────────
 REPO_DIR="${AI_HELPER_REPO_DIR:-$HOME/ai-helper}"
 RUNTIME_DIR="${REPO_DIR}/.runtime"
-HUB_PORT="${AI_HELPER_HUB_PORT:-13000}"
-AGENT_NAME="${AI_HELPER_AGENT_NAME:-$(hostname)}"
-WATCHDOG_INTERVAL="${AI_HELPER_WATCHDOG_INTERVAL:-30}"  # seconds
 
-# ── Ensure runtime directories ─────────────────────────────────────
-mkdir -p "$RUNTIME_DIR/logs"
-mkdir -p "$RUNTIME_DIR/pids"
-mkdir -p "$RUNTIME_DIR/state"
+# Already inside proot-Debian (fake root)? Just run the inner starter.
+if [ "$(id -u)" = "0" ]; then
+  exec bash "$REPO_DIR/scripts/ai-helper-start-inner.sh"
+fi
 
-# ── Helper: write a PID file ─────────────────────────────────────
-write_pid() {
-  local name="$1" pid="$2"
-  echo "$pid" > "$RUNTIME_DIR/pids/${name}.pid"
-  echo "🔢 $name PID written: $pid"
-}
-
-read_pid() {
-  local name="$1"
-  local pid_file="$RUNTIME_DIR/pids/${name}.pid"
-  if [ -f "$pid_file" ]; then
-    cat "$pid_file"
-  else
-    echo "0"
-  fi
-}
-
-is_alive() {
-  local pid="$1"
-  if [ -z "$pid" ] || [ "$pid" = "0" ]; then
-    return 1
-  fi
-  [ -d "/proc/$pid" ] && [ -f "/proc/$pid/cmdline" ]
-}
-
-# ── 1. Start the micro-hub ─────────────────────────────────────────
-echo "🚀 Starting micro-hub on port $HUB_PORT..."
-cd "$REPO_DIR"
-nohup node hub/server.mjs > "$RUNTIME_DIR/logs/hub.log" 2>&1 &
-HUB_PID=$!
-write_pid "hub" "$HUB_PID"
-echo "▶️  Hub started PID=$HUB_PID"
-
-# Give hub a moment to bind
-sleep 2
-
-# Verify hub is up
-if ! curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$HUB_PORT/api/health" 2>/dev/null | grep -qE "^2|^3"; then
-  echo "❌ Hub failed to start — check $RUNTIME_DIR/logs/hub.log"
+if ! command -v proot-distro >/dev/null 2>&1; then
+  echo "❌ proot-distro not found in host Termux."
+  echo "   Install it and Debian first — step-by-step: TERMUX-PROOT.md"
+  echo "     pkg install proot-distro"
+  echo "     proot-distro install debian"
   exit 1
 fi
-echo "✅ Hub healthy on 127.0.0.1:$HUB_PORT"
+if [ ! -f "$REPO_DIR/scripts/ai-helper-start-inner.sh" ]; then
+  echo "❌ Inner starter missing at $REPO_DIR/scripts/ai-helper-start-inner.sh"
+  echo "   git pull, then retry."
+  exit 1
+fi
 
-# ── 2. Start the agent ─────────────────────────────────────────────
-echo "🤖 Starting agent..."
-nohup node agent/ai-helper-agent.mjs --hub "http://127.0.0.1:$HUB_PORT" --name "$AGENT_NAME" > "$RUNTIME_DIR/logs/agent.log" 2>&1 &
-AGENT_PID=$!
-write_pid "agent" "$AGENT_PID"
-echo "▶️  Agent started PID=$AGENT_PID (name=$AGENT_NAME)"
+mkdir -p "$RUNTIME_DIR/logs" "$RUNTIME_DIR/pids"
+command -v termux-wake-lock >/dev/null 2>&1 && termux-wake-lock || true
 
-# ── 3. Start the watchdog ──────────────────────────────────────────
-echo "👁️  Starting watchdog (interval ${WATCHDOG_INTERVAL}s)..."
-bash "$REPO_DIR/scripts/ai-helper-watchdog.sh" &
-WATCHDOG_PID=$!
-write_pid "watchdog" "$WATCHDOG_PID"
-echo "▶️  Watchdog started PID=$WATCHDOG_PID (loop every ${WATCHDOG_INTERVAL}s)"
+# Already running? The inner starter is idempotent; the wrapper pid tells us.
+WRAPPER_PID="$(cat "$RUNTIME_DIR/pids/proot-wrapper.pid" 2>/dev/null || echo 0)"
+if [ -n "$WRAPPER_PID" ] && [ "$WRAPPER_PID" != "0" ] && [ -d "/proc/$WRAPPER_PID" ]; then
+  echo "✅ proot session already running (wrapper PID $WRAPPER_PID)"
+  echo "   Logs: $RUNTIME_DIR/logs/  —  stop with: bash $REPO_DIR/scripts/ai-helper-stop.sh"
+  exit 0
+fi
 
-# ── 4. Write master PID file for clean stop ──────────────────────
-cat > "$RUNTIME_DIR/pids/master.pid" <<MASTER
-hub: $HUB_PID
-agent: $AGENT_PID
-watchdog: $WATCHDOG_PID
-MASTER
-
-echo ""
-echo "========================================="
-echo "  AI Helper stack is running"
-echo "  Hub:        http://127.0.0.1:$HUB_PORT (PID=$HUB_PID)"
-echo "  Agent:      PID=$AGENT_PID (name=$AGENT_NAME)"
-echo "  Watchdog:   PID=$WATCHDOG_PID (interval=${WATCHDOG_INTERVAL}s)"
-echo "  Status:     $RUNTIME_DIR/state/status.json"
-echo "  Logs:       $RUNTIME_DIR/logs/"
-echo "  Stop:       bash $REPO_DIR/scripts/ai-helper-stop.sh"
-echo "========================================="
+echo "🚀 Launching ai-helper inside proot-Debian (background)..."
+echo "   First start builds Next.js — can take several minutes. Watch:"
+echo "   tail -f $RUNTIME_DIR/logs/proot-boot.log"
+nohup proot-distro login debian -- bash -c \
+  "export AI_HELPER_IN_PROOT=1; bash '$REPO_DIR/scripts/ai-helper-start-inner.sh'; echo '[stay-alive] proot session kept open — stop via ai-helper-stop.sh'; while true; do sleep 3600; done" \
+  > "$RUNTIME_DIR/logs/proot-boot.log" 2>&1 &
+echo "$!" > "$RUNTIME_DIR/pids/proot-wrapper.pid"
+echo "▶️  proot wrapper PID $! — hub will be on http://127.0.0.1:13000 shortly."
+echo "   Health:  curl -s localhost:13000/api/health"
+echo "   Nodes:   curl -s localhost:13000/api/nodes"
