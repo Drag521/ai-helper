@@ -45,3 +45,52 @@
   closest region, Debian 12)
 - Model choice: phone-first (≤3B quantized) or VPS-first (≤7B)?
   This drives where the local AI lives.
+- Is the caller-ID evolving-DB work (remote `recordCall`/`contactsDB`/
+  `handleContactSearch`, 651-line churn) something you want re-landed
+  on top of the current agent? It was a parallel WIP that never
+  passed CI. Say yes and I'll port it cleanly.
+
+## Outside-the-box ideas (brainstormed 2026-12-16)
+
+Capabilities the user asked the assistant to grow. Ranked by
+leverage:
+
+1. **Pattern recognition across your work.** The assistant reads
+   `memory/log.md` + git history and starts *suggesting* automations:
+   "you've run `pnpm build` 14 times this week; want a watchtower
+   watch that runs it after each commit?" No new infra — just the
+   auditor intent pointed at your own history.
+
+2. **Auto-naming unknown callers.** Extend `caller_lookup`: when a
+   number is UNKNOWN, the assistant asks the model "what's a plausible
+   label for this number given area code + time of day?" and writes a
+   *proposed* name to the blocklist/contacts file (never auto-merged;
+   you approve). Turns a dead "UNKNOWN" into a working lead.
+
+3. **Confidence scoring on task results.** Every `assistant_ask` /
+   `assistant_plan` answer carries a 0–1 confidence the model assigns
+   to itself; low-confidence answers get auto-flagged for human review
+   instead of silently trusted.
+
+4. **Self-audit on a schedule.** A watchtower watch that runs
+   `assistant_auditor` weekly and writes findings to
+   `memory/log.md` — the assistant keeps its own house in order.
+
+5. **Proactive morning brief.** At 07:00 daily, the assistant composes
+   a 5-line brief: hub/node status, watchtower alerts, pending todos
+   from `goals.md`, and one suggested next action. Announced via
+   `termux-tts-speak` (Sherpa) if the phone is unlocked.
+
+6. **Skill distillation.** After any task that took >3 steps and
+   worked, the assistant drafts a `SKILL.md` for it and asks "save
+   this as a skill?" — the `skill_manage` tool already exists.
+
+7. **Two-node consensus.** For high-stakes plans (e.g. "should I
+   delete this service?"), the assistant runs the same question
+   through *two* models (small phone model + bigger VPS model) and
+   only acts if they agree; disagreement is escalated to you.
+
+8. **Memory compaction.** When `memory/log.md` exceeds ~50 KB, the
+   assistant summarizes the oldest quarter and writes a
+   `memory/summary-YYYY-QN.md`, then deletes the raw entries. Keeps
+   the training corpus tight and the context window usable.
