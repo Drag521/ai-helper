@@ -6,7 +6,7 @@
 # What it stops:
 #   - Watchdog (the monitoring loop)
 #   - Agent (Node poller)
-#   - Hub (Next.js server)
+#   - Hub (micro-hub server.mjs)
 # All components receive SIGTERM; wait up to 5s for graceful exit, then SIGKILL.
 
 set -u
@@ -17,20 +17,43 @@ PID_FILE="$RUNTIME_DIR/pids/master.pid"
 
 echo "🛑 AI Helper — initiating clean shutdown..."
 
+# ── Helpers (self-contained so stop works standalone) ─────────────
+read_pid() {
+  local name="$1"
+  local pid_file="$RUNTIME_DIR/pids/${name}.pid"
+  if [ -f "$pid_file" ]; then
+    cat "$pid_file"
+  else
+    echo "0"
+  fi
+}
+
+is_alive() {
+  local pid="$1"
+  if [ -z "$pid" ] || [ "$pid" = "0" ]; then
+    return 1
+  fi
+  [ -d "/proc/$pid" ] && [ -f "/proc/$pid/cmdline" ]
+}
+
 # ── Read master PID file ─────────────────────────────────────────
 if [ ! -f "$PID_FILE" ]; then
   echo "⚠  Master PID file not found: $PID_FILE"
   echo "   Looking for individual PIDs..."
-  # Try reading individual PIDs from known locations
   HUB_PID=$(read_pid "hub")
   AGENT_PID=$(read_pid "agent")
   WATCHDOG_PID=$(read_pid "watchdog")
 else
-  # Parse master file
-  source "$PID_FILE"
-  HUB_PID="${hub:-0}"
-  AGENT_PID="${agent:-0}"
-  WATCHDOG_PID="${watchdog:-0}"
+  # Parse master file (format: "hub: 1234")
+  HUB_PID=0; AGENT_PID=0; WATCHDOG_PID=0
+  while IFS=':' read -r key val; do
+    val=$(echo "$val" | xargs)
+    case "$key" in
+      hub)      HUB_PID="$val" ;;
+      agent)    AGENT_PID="$val" ;;
+      watchdog) WATCHDOG_PID="$val" ;;
+    esac
+  done < "$PID_FILE"
 fi
 
 # ── Stop each component ──────────────────────────────────────────

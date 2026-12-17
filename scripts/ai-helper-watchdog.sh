@@ -58,21 +58,37 @@ is_alive() {
 echo "👁️  Watchdog starting — interval ${WATCHDOG_INTERVAL}s — PID $$"
 write_pid "watchdog" "$$"
 
-# Initial status write
 write_status() {
+  local hub_status="unreachable"
+  local agent_status="missing"
+  local age=0
+
+  if curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$HUB_PORT/api/health" 2>/dev/null | grep -qE "^2|^3"; then
+    hub_status="healthy"
+  fi
+
+  local agent_json="$REPO_DIR/.ai-helper-agent.json"
+  if [ -f "$agent_json" ]; then
+    mtime=$(stat -c %Y "$agent_json" 2>/dev/null || echo 0)
+    now=$(date +%s)
+    age=$((now - mtime))
+    if [ "$age" -gt 300 ]; then
+      agent_status="stale"
+    else
+      agent_status="ok"
+    fi
+  fi
+
   cat > "$RUNTIME_DIR/state/status.json" <<EOF
 {
   "timestamp": "$(date -u --iso-8601=seconds)",
   "hub": {
-    "status": "$(if curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$HUB_PORT/api/health" 2>/dev/null | grep -qE "^2|^3"; then echo "healthy"; else echo "unreachable"; fi)",
+    "status": "$hub_status",
     "pid": "$(read_pid "hub")",
     "url": "http://127.0.0.1:$HUB_PORT"
   },
   "agent": {
-    "status": "$(if [ -f "$REPO_DIR/.ai-helper-agent.json" ]; then
-      age=$(( $(date +%s) - $(stat -c %Y "$REPO_DIR/.ai-helper-agent.json" 2>/dev/null || echo 0) ))
-      if [ "$age" -gt 300 ]; then echo "stale"; else echo "ok"; fi
-    else echo "missing"; fi)",
+    "status": "$agent_status",
     "pid": "$(read_pid "agent")",
     "name": "$AGENT_NAME",
     "age_s": "$age"
@@ -93,8 +109,7 @@ while true; do
   sleep "$WATCHDOG_INTERVAL"
 
   # ── 1) Hub health ────────────────────────────────────────────
-  hub_was_healthy="$(jq -r '.hub.status' "$RUNTIME_DIR/state/status.json" 2>/dev/null || echo old)"
-  hub_http_code="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$HUB_PORT/api/health" 2>/dev/null || "000")"
+  hub_http_code="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$HUB_PORT/api/health" 2>/dev/null || echo "000")"
 
   if ! echo "$hub_http_code" | grep -qE "^2|^3"; then
     # Hub appears dead — restart it
@@ -105,13 +120,14 @@ while true; do
       kill "$old_hub" 2>/dev/null || true
       sleep 1
     fi
-    # Restart hub in background
+    # Restart hub in background (micro-hub, not Next.js)
     cd "$REPO_DIR"
-    nohup node_modules/.bin/next start --port "$HUB_PORT" > "$RUNTIME_DIR/logs/hub.log" 2>&1 &
+    nohup node hub/server.mjs > "$RUNTIME_DIR/logs/hub.log" 2>&1 &
     new_hub=$!
     write_pid "hub" "$new_hub"
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🔄 Hub restarted PID=$new_hub" >> "$RUNTIME_DIR/logs/watchdog.log"
   else
+    hub_was_healthy="$(jq -r '.hub.status' "$RUNTIME_DIR/state/status.json" 2>/dev/null || echo "old")"
     [ "$hub_was_healthy" != "healthy" ] && echo "[$(date '+%Y-%m-%d %H:%M:%S')] ✓ Hub recovered (HTTP $hub_http_code)" >> "$RUNTIME_DIR/logs/watchdog.log"
   fi
 
@@ -124,7 +140,7 @@ while true; do
     max_age=300  # 5 minutes
 
     if [ "$age" -gt "$max_age" ]; then
-      echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🚨 Agent heartbeat stale (age=${age}s, max=$max_ages) — restarting agent" >> "$RUNTIME_DIR/logs/watchdog.log"
+      echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🚨 Agent heartbeat stale (age=${age}s, max=${max_age}s) — restarting agent" >> "$RUNTIME_DIR/logs/watchdog.log"
       old_agent=$(read_pid "agent")
       if is_alive "$old_agent"; then
         echo "[$(date '+%Y-%m-%d %H:%M:%S')] 🛑 Killing old agent PID=$old_agent" >> "$RUNTIME_DIR/logs/watchdog.log"
