@@ -1,7 +1,7 @@
 // Config persistence — reads/writes ~/ai-helper/config.json
 import { readFile, writeFile, mkdir } from 'fs/promises'
-import { homedir } from 'os'
 import path from 'path'
+import { aiHelperHome } from '@/lib/ai-helper-home'
 
 export interface PersistedConfig {
   destructive_mode: 'A' | 'B'
@@ -26,7 +26,7 @@ const DEFAULT_CONFIG: PersistedConfig = {
 }
 
 function configPath() {
-  return path.join(homedir(), 'ai-helper', 'config.json')
+  return path.join(aiHelperHome(), 'config.json')
 }
 
 export async function readConfig(): Promise<PersistedConfig> {

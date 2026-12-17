@@ -34,10 +34,37 @@ for env_file in "/data/data/com.termux/files/home/.ai-helper-env" "$HOME/.ai-hel
   fi
 done
 
+# Shared-home fix: inside proot homedir()=/root, but repo/state live in
+# $REPO_DIR (shared Termux home). Point every homedir()-based store there.
+export AI_HELPER_HOME="$REPO_DIR"
+export AI_HELPER_AGENT_CONFIG="${AI_HELPER_AGENT_CONFIG:-$REPO_DIR/.ai-helper-agent.json}"
+
 RUNTIME_DIR="${REPO_DIR}/.runtime"
 HUB_PORT="${AI_HELPER_HUB_PORT:-13000}"
 AGENT_NAME="${AI_HELPER_AGENT_NAME:-my-phone}"
 mkdir -p "$RUNTIME_DIR/logs" "$RUNTIME_DIR/pids" "$RUNTIME_DIR/state"
+mkdir -p "$REPO_DIR/logs/archive" "$REPO_DIR/tmp"
+
+# ── One-time migration: state written under /root/ai-helper by older
+# builds (homedir() inside proot) moves into the shared repo home.
+# Newer file wins; the replaced file is kept as <name>.bak-<ts>.
+migrate_state() {
+  local src="$1" dest="$2"
+  [ -f "$src" ] || return 0
+  if [ ! -f "$dest" ] || [ "$src" -nt "$dest" ]; then
+    [ -f "$dest" ] && cp "$dest" "$dest.bak-$(date +%s)"
+    cp "$src" "$dest" && echo "📦 migrated $src -> $dest"
+  fi
+}
+for f in hub.json config.json watchtower.json; do
+  migrate_state "$HOME/ai-helper/$f" "$REPO_DIR/$f"
+done
+migrate_state "$HOME/.ai-helper-agent.json" "$AI_HELPER_AGENT_CONFIG"
+
+# Shim so `~/ai-helper/...` in shells/agent allowlist works inside proot.
+if [ "$REPO_DIR" != "$HOME/ai-helper" ] && [ ! -e "$HOME/ai-helper" ]; then
+  ln -s "$REPO_DIR" "$HOME/ai-helper" 2>/dev/null || true
+fi
 
 write_pid() { local n="$1" p="$2"; echo "$p" > "$RUNTIME_DIR/pids/${n}.pid"; echo "🔢 $n PID: $p"; }
 read_pid() {

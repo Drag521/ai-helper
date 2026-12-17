@@ -8,12 +8,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { homedir } from 'os'
 import { existsSync } from 'fs'
 import { resolveShell } from '@/lib/shell'
+import { shellHomeDir } from '@/lib/ai-helper-home'
 
 const execAsync = promisify(exec)
 
 // Resolve ~ to actual home dir — child_process can't expand shell aliases
 function resolveCwd(cwd?: string): string {
-  const home = homedir()
+  const home = shellHomeDir()
   if (!cwd || cwd === '~') return home
   if (cwd.startsWith('~/')) return home + cwd.slice(1)
   if (existsSync(cwd)) return cwd
@@ -33,7 +34,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'No command' }, { status: 400 })
   }
 
-  const home = homedir()
+  const home = shellHomeDir()
   const resolvedCwd = resolveCwd(cwd)
   const start = Date.now()
 
@@ -46,7 +47,7 @@ export async function POST(req: NextRequest) {
         ...process.env,
         HOME: home,
         TERM: 'xterm-256color',
-        NVM_DIR: process.env.NVM_DIR ?? `${home}/.config/nvm`,
+        NVM_DIR: process.env.NVM_DIR ?? `${homedir()}/.config/nvm`,
       },
       maxBuffer: 1024 * 1024 * 5,
     })

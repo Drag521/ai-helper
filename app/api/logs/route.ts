@@ -1,11 +1,11 @@
 // Persists run records to ~/ai-helper/logs/runs.json
 import { NextRequest, NextResponse } from 'next/server'
 import { readFile, writeFile, mkdir } from 'fs/promises'
-import { homedir } from 'os'
 import path from 'path'
+import { aiHelperHome } from '@/lib/ai-helper-home'
 
 function logsPath() {
-  return path.join(homedir(), 'ai-helper', 'logs', 'runs.json')
+  return path.join(aiHelperHome(), 'logs', 'runs.json')
 }
 
 async function readRuns(): Promise<unknown[]> {

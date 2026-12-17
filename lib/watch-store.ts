@@ -4,9 +4,9 @@
 // lib/watch-checker.ts); this module only stores watches and outcomes.
 // The standalone micro-hub (hub/server.mjs) mirrors this file format.
 import { readFile, writeFile, mkdir, rename } from 'fs/promises'
-import { homedir } from 'os'
 import path from 'path'
 import { randomUUID } from 'crypto'
+import { aiHelperHome } from './ai-helper-home'
 
 export type WatchKind = 'status' | 'change'
 export type WatchState = 'unknown' | 'up' | 'down'
@@ -73,7 +73,7 @@ export interface CheckOutcome {
 const MAX_EVENTS = 20
 
 function watchPath() {
-  return process.env.AI_HELPER_WATCH_FILE || path.join(homedir(), 'ai-helper', 'watchtower.json')
+  return process.env.AI_HELPER_WATCH_FILE || path.join(aiHelperHome(), 'watchtower.json')
 }
 
 async function readWatches(): Promise<WatchData> {

@@ -1,11 +1,11 @@
 // Lists and reads shell scripts from ~/ai-helper/scripts/
 import { NextRequest, NextResponse } from 'next/server'
 import { readdir, readFile, stat } from 'fs/promises'
-import { homedir } from 'os'
 import path from 'path'
+import { aiHelperHome } from '@/lib/ai-helper-home'
 
 function scriptsDir() {
-  return path.join(homedir(), 'ai-helper', 'scripts')
+  return path.join(aiHelperHome(), 'scripts')
 }
 
 export async function GET(req: NextRequest) {

@@ -4,9 +4,9 @@
 import { exec } from 'child_process'
 import { promisify } from 'util'
 import { NextRequest, NextResponse } from 'next/server'
-import { homedir } from 'os'
 import { readConfig } from '../config/store'
 import { resolveShell } from '@/lib/shell'
+import { shellHomeDir } from '@/lib/ai-helper-home'
 
 const execAsync = promisify(exec)
 
@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
     const { stdout, stderr } = await execAsync(command, {
       timeout: timeout_seconds * 1000,
       shell: resolveShell(),
-      env: { ...process.env, HOME: homedir() },
+      env: { ...process.env, HOME: shellHomeDir() },
     })
 
     return NextResponse.json({

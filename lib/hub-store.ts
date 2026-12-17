@@ -3,8 +3,8 @@
 // All mutations are serialized through an in-process lock and written
 // atomically (tmp + rename). See ARCHITECTURE.md for the full spec.
 import { readFile, writeFile, mkdir, rename } from 'fs/promises'
-import { homedir } from 'os'
 import path from 'path'
+import { aiHelperHome } from './ai-helper-home'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto'
 
 export interface NodeCapabilities {
@@ -63,7 +63,7 @@ const ONLINE_WINDOW_MS = 60_000
 const MAX_OUTPUT_CHARS = 20_000
 
 function hubPath() {
-  return path.join(homedir(), 'ai-helper', 'hub.json')
+  return path.join(aiHelperHome(), 'hub.json')
 }
 
 export function hashToken(token: string): string {

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import http from 'http'
 import { readFile, writeFile, mkdir, rename } from 'fs/promises'
+import { existsSync } from 'fs'
 import { homedir } from 'os'
 import path from 'path'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto'
@@ -8,8 +9,13 @@ import { fileURLToPath } from 'url'
 import { realpathSync } from 'fs'
 
 const PORT = Number(process.env.PORT || 13002)
-const HUB_FILE = process.env.AI_HELPER_HUB_FILE || path.join(homedir(), 'ai-helper', 'hub.json')
-const WATCH_FILE = process.env.AI_HELPER_WATCH_FILE || path.join(homedir(), 'ai-helper', 'watchtower.json')
+// Inside proot-Debian homedir() is /root, but the repo/state live in the
+// shared Termux home — resolve the same way as lib/ai-helper-home.ts.
+const AI_HELPER_HOME_DIR = process.env.AI_HELPER_HOME?.trim()
+  || (existsSync('/data/data/com.termux/files/home/ai-helper') ? '/data/data/com.termux/files/home/ai-helper' : null)
+  || path.join(homedir(), 'ai-helper')
+const HUB_FILE = process.env.AI_HELPER_HUB_FILE || path.join(AI_HELPER_HOME_DIR, 'hub.json')
+const WATCH_FILE = process.env.AI_HELPER_WATCH_FILE || path.join(AI_HELPER_HOME_DIR, 'watchtower.json')
 const ONLINE_WINDOW_MS = 60_000
 const MAX_OUTPUT_CHARS = 20_000
 const MAX_BODY_BYTES = 1_000_000
