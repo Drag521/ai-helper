@@ -34,11 +34,11 @@ and it works behind any NAT.
   NVMe (RAID-protected), 1 dedicated IPv4 + IPv6, full **root** SSH.
 - **Signup:** email only at [manage.alavps.com](https://manage.alavps.com) —
   verify, pick a **region** and a **Linux distro**, done in ~2–5 min.
-- **Choose `Debian 12`** (or Ubuntu 22.04). The deploy script targets
+- **Choose `Debian 12`** (or Ubuntu 22.04; Debian 13/trixie also works — the
+  deploy script installs Node 22 via NodeSource). The deploy script targets
   Debian/Ubuntu.
-- **The email you're waiting on** contains your VPS: the public **IP**, a
-  **root password** (or SSH key), and the region/distro. That's all you need
-  to get started.
+- **Interserver.net** (your current server): any Debian/Ubuntu plan works.
+  SSH in as root, clone, run `public/scripts/vps-deploy.sh`.
 - **Fair use:** free tier is "zero cost forever" under a fair-use policy
   (no crypto mining / spam / DDoS). A single hub well under 1 Gbps is fine,
   but **free VPSes can be reclaimed** — keep `hub.json` small and back it up

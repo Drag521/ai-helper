@@ -2,10 +2,10 @@
 # ═══════════════════════════════════════════════════════════════════════
 #  AI HELPER — VPS DEPLOY  (micro-hub as the always-on "brain")
 #
-#  One-shot deploy of the AI Helper *micro-hub* on a small Debian/Ubuntu VPS
-#  (e.g. the free AlaVPS tier). Chameleon design: the hub runs 24/7 on the
-#  VPS; your phone is a thin *node* that polls it. No pnpm, no Next/SWC
-#  build, no node_modules — just Node + hub/server.mjs.
+#  One-shot deploy of the AI Helper *micro-hub* on a Debian/Ubuntu VPS
+#  (e.g. AlaVPS free tier, Interserver.net). Chameleon design: the hub runs
+#  24/7 on the VPS; your phone is a thin *node* that polls it. No pnpm, no
+#  Next/SWC build, no node_modules — just Node + hub/server.mjs.
 #
 #  Typical flow (full guide in VPS.md):
 #     ssh root@<your-vps-ip>
@@ -60,7 +60,7 @@ if [ ! -f "${APP_DIR}/systemd/ai-helper-hub.service" ]; then
 fi
 step "AI Helper VPS deploy   (repo: ${APP_DIR})"
 
-# ── 1. Node.js 20 LTS ──────────────────────────────────────────────────
+# ── 1. Node.js 22 LTS ──────────────────────────────────────────────────
 step "Node.js"
 if ! command -v node >/dev/null 2>&1; then
   if ! command -v apt-get >/dev/null 2>&1; then
@@ -69,8 +69,8 @@ if ! command -v node >/dev/null 2>&1; then
   fi
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
-  apt-get install -y -qq curl ca-certificates >/dev/null
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
+  apt-get install -y -qq curl ca-certificates gnupg >/dev/null
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash - >/dev/null
   apt-get install -y -qq nodejs >/dev/null
 fi
 ok "node $(node --version)"
