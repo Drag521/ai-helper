@@ -17,26 +17,33 @@
 //      AI_HELPER_MODE=A|B (default B = block destructive commands),
 //      AI_HELPER_SHELL (force a specific shell path).
 //
-// Assistant (local LLM) env — when set, the agent advertises the
-// assistant_* intents to the hub and can answer natural-language tasks
-// with a local model (Ollama / llama-server / LM Studio):
-//   AI_HELPER_MODEL_ENDPOINT  OpenAI-compatible base URL (e.g. http://127.0.0.1:11434/v1)
-//   AI_HELPER_MODEL_NAME      model id (default "assistant"; Ollama: "llama3.2:1b")
-//   AI_HELPER_MODEL_DIR       path to weights (llama.cpp mode; endpoint mode preferred)
-//   AI_HELPER_PERSONA_DIR     default ~/ai-helper/assistant/persona
-//   AI_HELPER_MEMORY_DIR      default ~/ai-helper/assistant/memory
-//   AI_HELPER_SKILLS_DIR      default ~/ai-helper/assistant/skills
+// Assistant (local/cloud LLM) env — when set, the agent advertises the
+// assistant_* intents to the hub and can answer natural-language tasks:
+//   AI_HELPER_OPENROUTER_KEY     free cloud model (recommended; 20 req/day free)
+//   AI_HELPER_OPENROUTER_ENDPOINT  default https://openrouter.ai/api/v1
+//   AI_HELPER_MODEL_ENDPOINT   OpenAI-compatible local base URL (Ollama: http://127.0.0.1:11434/v1)
+//   AI_HELPER_MODEL_NAME       model id (default: "meta/muse-ember-1.1:free" when OpenRouter key
+//                              is set, else "assistant" for local; Ollama: "llama3.2:1b")
+//   AI_HELPER_MODEL_DIR        path to weights (llama.cpp mode; not wired yet)
+//   AI_HELPER_PERSONA_DIR      default <repo>/assistant/persona
+//   AI_HELPER_MEMORY_DIR       default <repo>/assistant/memory
+//   AI_HELPER_SKILLS_DIR       default <repo>/assistant/skills
 //   AI_HELPER_MODEL_MAX_TOKENS (default 512)
 //
-// See ARCHITECTURE.md for the full design.
+// See ARCHITECTURE.md for the full design. See assistant/MODEL.md for the
+// Ollama quick-start + free-cloud-model comparison.
 import http from 'http'
 import https from 'https'
 import { existsSync, readFileSync, writeFileSync, chmodSync, realpathSync, readdirSync, appendFileSync, statSync } from 'fs'
 import { homedir, hostname, release, networkInterfaces } from 'os'
-import { reverse as dnsReverse } from 'dns/promises'
+import { fileURLToPath } from 'url'
 import path from 'path'
 import { spawn, spawnSync } from 'child_process'
-import { fileURLToPath } from 'url'
+
+// ── Assistant model routing ──────────────────────────────────────
+// Priority: OpenRouter (free cloud, no hardware) > local endpoint > dir.
+const DEFAULT_OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1'
+const DEFAULT_OPENROUTER_MODEL = 'meta/muse-ember-1.1:free'
 
 export const DETECTED_COMMANDS = [
   'bash', 'sh', 'adb', 'systemctl', 'journalctl', 'apt-get', 'apt',
@@ -155,16 +162,19 @@ export function detectCapabilities() {
     shell: resolveShellPath(),
     commands: DETECTED_COMMANDS.filter(commandExists),
   }
-  // Assistant (local LLM) — advertised only when a brain is configured.
-  const modelDir = process.env.AI_HELPER_MODEL_DIR
-  const modelEndpoint = process.env.AI_HELPER_MODEL_ENDPOINT
-  if (modelDir || modelEndpoint) {
+  // Assistant (local/cloud LLM) — advertised only when a brain is configured.
+  const m = assistantModel()
+  if (m.ready) {
     caps.assistant = {
       intents: ASSISTANT_INTENTS,
-      model_dir: modelDir || null,
-      model_endpoint: modelEndpoint || null,
+      mode: m.mode,                       // 'openrouter' | 'local' | 'dir'
+      model: m.model,
+      model_dir: m.modelDir || null,
+      model_endpoint: m.endpoint || null,
       persona_dir: process.env.AI_HELPER_PERSONA_DIR || null,
       memory_dir: process.env.AI_HELPER_MEMORY_DIR || null,
+      skills_dir: process.env.AI_HELPER_SKILLS_DIR || null,
+      cloud: m.mode === 'openrouter',      // true when using free OpenRouter
     }
   }
   return caps
@@ -337,9 +347,11 @@ function resolveIntent(task) {
 
 function assistantContext() {
   const out = { persona: '', memory: '', skills: [] }
-  const personaDir = process.env.AI_HELPER_PERSONA_DIR
-  const memoryDir = process.env.AI_HELPER_MEMORY_DIR
-  const skillsDir = process.env.AI_HELPER_SKILLS_DIR
+  const here = path.dirname(fileURLToPath(import.meta.url))
+  const repoAssistant = path.join(here, '..', 'assistant')
+  const personaDir = process.env.AI_HELPER_PERSONA_DIR || path.join(repoAssistant, 'persona')
+  const memoryDir = process.env.AI_HELPER_MEMORY_DIR || path.join(repoAssistant, 'memory')
+  const skillsDir = process.env.AI_HELPER_SKILLS_DIR || path.join(repoAssistant, 'skills')
   if (personaDir) {
     for (const f of ['core.md', 'goals.md']) {
       try { out.persona += `--- persona/${f} ---\n` + readFileSync(path.join(personaDir, f), 'utf-8') + '\n\n' } catch { /* missing */ }
@@ -362,10 +374,22 @@ function assistantContext() {
 }
 
 function assistantModel() {
-  const endpoint = process.env.AI_HELPER_MODEL_ENDPOINT
+  const openrouterKey = process.env.AI_HELPER_OPENROUTER_KEY
+  const openrouterEndpoint = process.env.AI_HELPER_OPENROUTER_ENDPOINT || DEFAULT_OPENROUTER_ENDPOINT
+  const localEndpoint = process.env.AI_HELPER_MODEL_ENDPOINT
   const modelDir = process.env.AI_HELPER_MODEL_DIR
-  const model = process.env.AI_HELPER_MODEL_NAME || 'assistant'
-  return { endpoint, modelDir, model, ready: !!(endpoint || modelDir) }
+  // Cloud (free OpenRouter) wins when a key is set; local otherwise.
+  const useOpenrouter = !!openrouterKey
+  const model = process.env.AI_HELPER_MODEL_NAME ||
+    (useOpenrouter ? DEFAULT_OPENROUTER_MODEL : 'assistant')
+  return {
+    mode: useOpenrouter ? 'openrouter' : (localEndpoint ? 'local' : (modelDir ? 'dir' : 'none')),
+    endpoint: useOpenrouter ? openrouterEndpoint : localEndpoint,
+    modelDir,
+    model,
+    hasKey: useOpenrouter,
+    ready: useOpenrouter || !!localEndpoint || !!modelDir,
+  }
 }
 
 async function assistantComplete(system, user, timeoutMs = 60_000) {
@@ -373,11 +397,21 @@ async function assistantComplete(system, user, timeoutMs = 60_000) {
   if (!m.ready) {
     return {
       ok: false,
-      reason: 'No model configured. Set AI_HELPER_MODEL_ENDPOINT (OpenAI-compatible, e.g. Ollama at http://127.0.0.1:11434/v1) or AI_HELPER_MODEL_DIR (weights for llama.cpp).',
+      reason: 'No model configured. Set AI_HELPER_OPENROUTER_KEY (free cloud, recommended) or AI_HELPER_MODEL_ENDPOINT (local Ollama) or AI_HELPER_MODEL_DIR (llama.cpp weights).',
     }
   }
-  // Endpoint mode: OpenAI-compatible /chat/completions
-  if (m.endpoint) {
+  if (m.mode === 'openrouter') {
+    try {
+      const { status, json } = await openrouterRequest(m.endpoint, m.model, system, user, process.env.AI_HELPER_OPENROUTER_KEY, timeoutMs)
+      if (status !== 200) return { ok: false, reason: `OpenRouter HTTP ${status}: ${JSON.stringify(json).slice(0, 300)}` }
+      const text = json?.choices?.[0]?.message?.content ?? ''
+      if (!text) return { ok: false, reason: 'OpenRouter returned empty completion' }
+      return { ok: true, text, source: `openrouter:${m.model}` }
+    } catch (err) {
+      return { ok: false, reason: `OpenRouter error: ${err?.message ?? err}` }
+    }
+  }
+  if (m.mode === 'local') {
     try {
       const { status, json } = await hubRequestCompat(m.endpoint, '/chat/completions', {
         model: m.model,
@@ -388,19 +422,59 @@ async function assistantComplete(system, user, timeoutMs = 60_000) {
         stream: false,
         max_tokens: Number(process.env.AI_HELPER_MODEL_MAX_TOKENS || 512),
       }, timeoutMs)
-      if (status !== 200) return { ok: false, reason: `model endpoint HTTP ${status}: ${JSON.stringify(json).slice(0, 300)}` }
+      if (status !== 200) return { ok: false, reason: `local model endpoint HTTP ${status}: ${JSON.stringify(json).slice(0, 300)}` }
       const text = json?.choices?.[0]?.message?.content ?? ''
       if (!text) return { ok: false, reason: 'model returned empty completion' }
-      return { ok: true, text, source: `endpoint:${m.endpoint}` }
+      return { ok: true, text, source: `local:${m.endpoint}` }
     } catch (err) {
-      return { ok: false, reason: `model endpoint error: ${err?.message ?? err}` }
+      return { ok: false, reason: `local model endpoint error: ${err?.message ?? err}` }
     }
   }
-  // Directory mode: shell out to llama.cpp if present (future)
   return {
     ok: false,
-    reason: `AI_HELPER_MODEL_DIR set (${m.modelDir}) but llama.cpp is not wired yet. For now use AI_HELPER_MODEL_ENDPOINT (Ollama / llama-server / LM Studio).`,
+    reason: `AI_HELPER_MODEL_DIR set (${m.modelDir}) but llama.cpp is not wired yet. Use AI_HELPER_OPENROUTER_KEY (free cloud) or AI_HELPER_MODEL_ENDPOINT (local Ollama).`,
   }
+}
+
+// OpenRouter client (OpenAI-compatible + Bearer auth). The key is read
+// from env only; it is NEVER logged or written to disk.
+function openrouterRequest(base, model, system, user, key, timeoutMs = 60_000) {
+  return new Promise((resolve) => {
+    let url
+    try { url = new URL(base + '/chat/completions') } catch {
+      resolve({ status: 0, json: { error: 'bad OpenRouter URL' } }); return
+    }
+    const payload = JSON.stringify({
+      model,
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: user },
+      ],
+      stream: false,
+      max_tokens: Number(process.env.AI_HELPER_MODEL_MAX_TOKENS || 512),
+    })
+    const headers = {
+      'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(payload),
+      ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      'HTTP-Referer': 'https://github.com/Drag521/ai-helper',
+      'X-Title': 'AI Helper',
+    }
+    const req = https.request(url, { method: 'POST', headers }, (res) => {
+      let data = ''
+      res.setEncoding('utf-8')
+      res.on('data', (c) => { data += c })
+      res.on('end', () => {
+        let json = null
+        try { json = data ? JSON.parse(data) : null } catch { /* keep raw */ }
+        resolve({ status: res.statusCode, json: json ?? { raw: data.slice(0, 500) } })
+      })
+    })
+    req.on('error', (err) => resolve({ status: 0, json: { error: err?.message ?? String(err) } }))
+    req.setTimeout(timeoutMs, () => { req.destroy(); resolve({ status: 0, json: { error: 'timeout' } }) })
+    req.write(payload)
+    req.end()
+  })
 }
 
 // Minimal OpenAI-compatible client (no dep, http only)
