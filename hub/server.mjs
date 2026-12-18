@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import http from 'http'
-import { readFile, writeFile, mkdir, rename } from 'fs/promises'
+import { readFile, writeFile, mkdir, rename, appendFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { homedir } from 'os'
 import path from 'path'
@@ -26,6 +26,13 @@ const WATCH_MAX_BODY_BYTES = 1_000_000
 const WATCH_TICK_MS = 15_000
 
 const PAGES_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'pages')
+// Assistant brain lives in <repo>/assistant (persona + memory), resolved
+// relative to this file so it works on the VPS (/opt/ai-helper), the phone,
+// and a desktop checkout alike. Override with AI_HELPER_ASSISTANT_DIR.
+const ASSISTANT_DIR = process.env.AI_HELPER_ASSISTANT_DIR?.trim() || path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'assistant')
+const ASSISTANT_PERSONA_DIR = path.join(ASSISTANT_DIR, 'persona')
+const ASSISTANT_MEMORY_DIR = path.join(ASSISTANT_DIR, 'memory')
+const CHAT_HISTORY_FILE = path.join(ASSISTANT_MEMORY_DIR, 'chat-history.jsonl')
 
 async function readPage(name) {
   try {
@@ -55,11 +62,11 @@ async function writeHub(data) {
 
 let chain = Promise.resolve()
 function mutate(fn) {
-  console.log("[MUTATE] start");
+  console.log('[MUTATE] start');
   const run = chain.then(async () => {
     const data = await readHub()
     const result = fn(data)
-    await writeHub(data); console.log("[MUTATE] wrote hub.json");
+    await writeHub(data); console.log('[MUTATE] wrote hub.json');
     return result
   })
   chain = run.then(() => undefined, () => undefined)
@@ -392,6 +399,40 @@ function startWatchScheduler() {
   setTimeout(() => { runDueWatchChecks().catch((e) => console.error('[watchtower] initial tick failed', e)) }, 500).unref?.()
 }
 
+// Assistant chat — one consistent model (OpenRouter free by default),
+// persona + memory injected every turn, history persisted as JSONL.
+function assistantConfig() {
+  const endpoint = (process.env.AI_HELPER_MODEL_ENDPOINT || 'https://openrouter.ai/api/v1').replace(/\/+$/, '')
+  const modelName = process.env.AI_HELPER_MODEL_NAME || 'meta/muse-ember-1.1:free'
+  const apiKey = process.env.AI_HELPER_OPENROUTER_KEY || ''
+  const isLocal = endpoint.includes('localhost') || endpoint.includes('127.0.0.1')
+  return { endpoint, modelName, apiKey, isLocal }
+}
+async function readTextFile(filePath) { try { return await readFile(filePath, 'utf-8') } catch { return '' } }
+async function loadAssistantPersona() {
+  const [core, goals] = await Promise.all([
+    readTextFile(path.join(ASSISTANT_PERSONA_DIR, 'core.md')),
+    readTextFile(path.join(ASSISTANT_PERSONA_DIR, 'goals.md')),
+  ])
+  return [core, goals].filter(Boolean).join('\n\n')
+}
+async function loadAssistantMemory() {
+  const log = await readTextFile(path.join(ASSISTANT_MEMORY_DIR, 'log.md'))
+  return log.length > 20000 ? log.slice(-20000) : log
+}
+async function appendChatEntry(entry) {
+  try {
+    await mkdir(ASSISTANT_MEMORY_DIR, { recursive: true })
+    await appendFile(CHAT_HISTORY_FILE, JSON.stringify(entry) + '\n')
+    await appendFile(path.join(ASSISTANT_MEMORY_DIR, 'log.md'), '\n## [chat] ' + entry.timestamp + '\n- User: ' + entry.user.slice(0, 300) + '\n- Assistant: ' + entry.assistant.slice(0, 300) + '\n')
+  } catch (err) { console.error('[assistant/chat] persistence warning:', err) }
+}
+async function readChatHistory() {
+  const raw = await readTextFile(CHAT_HISTORY_FILE)
+  if (!raw.trim()) return []
+  return raw.trim().split('\n').map((line) => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
+}
+
 function getBearerToken(req) {
   const auth = req.headers.authorization ?? ''
   if (auth.toLowerCase().startsWith('bearer ')) return auth.slice(7).trim()
@@ -444,6 +485,10 @@ async function handle(req, res) {
   if (route === 'GET /logs') {
     res.writeHead(200, { 'Content-Type': 'text/html' })
     return res.end(await readPage('logs'))
+  }
+  if (route === 'GET /assistant') {
+    res.writeHead(200, { 'Content-Type': 'text/html' })
+    return res.end(await readPage('assistant'))
   }
   if (route === 'GET /health') return sendJson(res, 200, { success: true, message: 'ok', hub: 'micro' })
 
@@ -525,6 +570,49 @@ async function handle(req, res) {
     }
     await mutate((d) => { d.tasks.push(t) })
     return sendJson(res, 201, { task: t })
+  }
+  if (route === 'GET /api/assistant/chat/history') {
+    if (!requireAdmin(req)) throw httpError(401, 'Admin token required')
+    const cfg = assistantConfig()
+    const all = await readChatHistory()
+    const byConv = new Map()
+    for (const m of all) { const arr = byConv.get(m.conversationId) ?? []; arr.push(m); byConv.set(m.conversationId, arr) }
+    const sorted = [...byConv.entries()].sort((a, b) => new Date(b[1][b[1].length - 1].timestamp) - new Date(a[1][a[1].length - 1].timestamp))
+    const [latestId, latestMsgs] = sorted[0] ?? [null, []]
+    latestMsgs.sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp))
+    return sendJson(res, 200, { messages: latestMsgs, conversationId: latestId, model: cfg.modelName, endpoint: cfg.isLocal ? 'local' : 'openrouter' })
+  }
+  if (route === 'POST /api/assistant/chat') {
+    if (!requireAdmin(req)) throw httpError(401, 'Admin token required')
+    const body = await readBody(req)
+    const message = typeof body?.message === 'string' ? body.message.trim() : ''
+    if (!message) throw httpError(400, 'message is required')
+    if (message.length > 8000) throw httpError(400, 'message too long (max 8000 chars)')
+    const conversationId = typeof body?.conversationId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(body.conversationId) ? body.conversationId : randomUUID()
+    const [persona, memory] = await Promise.all([loadAssistantPersona(), loadAssistantMemory()])
+    const cfg = assistantConfig()
+    const systemPrompt = 'You are a personal AI assistant running on the user\'s own hardware.\n\n' + persona + '\n\n## Memory (recent context)\n' + (memory ? '---BEGIN MEMORY---\n' + memory + '\n---END MEMORY---' : '(No memory yet — this is a fresh start.)') + '\n\n## Instructions\n- Answer directly and concisely. One line when one line will do. Bullet lists over walls of prose.\n- If a command or file edit is needed, say exactly what — the user runs it via the hub.\n- Be honest about limitations. Say "don't know" when you don't know. Never confabulate.\n- Tone: direct, friendly, a little wry. No corporate filler.'
+    const messages = [{ role: 'system', content: systemPrompt }, { role: 'user', content: message }]
+    let responseText
+    try {
+      const headers = { 'Content-Type': 'application/json' }
+      if (!cfg.isLocal) { headers['HTTP-Referer'] = 'http://localhost:13000'; headers['X-Title'] = 'AI Helper Assistant' }
+      if (cfg.apiKey) headers['Authorization'] = 'Bearer ' + cfg.apiKey
+      const modelRes = await fetch(cfg.endpoint + '/chat/completions', {
+        method: 'POST', headers,
+        body: JSON.stringify({ model: cfg.modelName, messages, temperature: 0.7, max_tokens: 1024 }),
+        signal: AbortSignal.timeout(60000),
+      })
+      if (!modelRes.ok) throw httpError(502, 'Model endpoint returned ' + modelRes.status + ': ' + (await modelRes.text()).slice(0, 300))
+      const data = await modelRes.json()
+      responseText = data.choices?.[0]?.message?.content || 'No response from model.'
+    } catch (err) {
+      if (err && err.status) throw err
+      throw httpError(502, err instanceof Error ? err.message : 'Model request failed')
+    }
+    const entry = { id: 'chat_' + randomUUID(), conversationId, timestamp: new Date().toISOString(), user: message, assistant: responseText, model: cfg.modelName, endpoint: cfg.isLocal ? 'local' : 'openrouter' }
+    await appendChatEntry(entry)
+    return sendJson(res, 200, { ...entry, status: 'success' })
   }
   if (route === 'GET /api/watchtower') {
     requireAdmin(req)
