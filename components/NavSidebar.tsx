@@ -6,6 +6,7 @@ import { useStore } from '@/lib/store'
 const NAV = [
   { href: '/',           label: 'PROJECTS',   key: '1', icon: '[>]' },
   { href: '/terminal',   label: 'TERMINAL',   key: '2', icon: '[#>]' },
+  { href: '/assistant',  label: 'ASSISTANT',  key: '2a', icon: '[AI]' },
   { href: '/nodes',      label: 'NODES',      key: '3', icon: '[<>]' },
   { href: '/watchtower', label: 'WATCHTOWER', key: '4', icon: '[!]' },
   { href: '/logs',       label: 'LOGS',       key: '5', icon: '[#]' },
